@@ -13,6 +13,8 @@ import psycopg
 
 from voicecart.audio import Transcript, TranscriptKind
 from voicecart.cart import AddCommand, CartError, CartService, OutcomeUnknown, Receipt
+from voicecart.catalogue import Catalogue
+from voicecart.contracts import StageProviders
 from voicecart.database import Database, DatabaseUnavailable
 from voicecart.domain import (
     HardConstraints,
@@ -65,13 +67,22 @@ class ShoppingApplication:
         self,
         database: Database,
         interpreter: Interpreter | None,
-        catalogue: PostgresCatalogue | None = None,
+        catalogue: Catalogue | None = None,
+        *,
+        source=None,
+        cart=None,
+        sessions=None,
     ):
         self.database = database
+        self.providers = StageProviders()
         self.interpreter = interpreter
         self.catalogue = catalogue or PostgresCatalogue(database)
-        self.sessions = SessionStore(database)
-        self.cart = CartService(database)
+        self.source = source or database
+        self.sessions = sessions or SessionStore(database)
+        self.cart = cart or CartService(database)
+        from voicecart.request_recovery import RequestRecovery
+
+        self.requests = RequestRecovery(database, self.sessions)
         self._last: dict[str, Response] = {}
         self._events: dict[str, threading.Event] = {}
         self._turns: dict[str, str] = {}
@@ -106,6 +117,26 @@ class ShoppingApplication:
                 )
             ):
                 self._last[response.session_id] = response
+        if response.text and response.code not in ("cancelled", "busy", "partial"):
+            from psycopg.types.json import Jsonb
+
+            from voicecart.request_recovery import json_response
+
+            try:
+                with self.database.connect() as connection:
+                    connection.execute(
+                        "UPDATE sessions SET last_response=%s WHERE session_id=%s AND (%s='' OR active_turn::text=%s)",
+                        (
+                            Jsonb(json_response(response)),
+                            response.session_id,
+                            response.turn_id,
+                            response.turn_id,
+                        ),
+                    )
+            except (DatabaseUnavailable, psycopg.Error):
+                # Losing presentation storage cannot turn a committed cart write
+                # into a failure. Its immutable receipt remains authoritative.
+                pass
         return response
 
     def cancellation_event(self, session_id: str, turn_id: str) -> threading.Event:
@@ -123,6 +154,15 @@ class ShoppingApplication:
         return self.remember(Response(code, text, session_id, turn_id))
 
     def repeat(self, session_id: str) -> Response:
+        from voicecart.request_recovery import decode_response
+
+        try:
+            with self.database.connect() as connection:
+                row = self.sessions.require(connection, session_id)
+                if row.get("last_response"):
+                    return decode_response(row["last_response"])
+        except (DatabaseUnavailable, psycopg.Error):
+            pass
         with self._guard:
             previous = self._last.get(session_id)
         if previous is None:
@@ -175,6 +215,83 @@ class ShoppingApplication:
             )
         )
 
+    def instruction(
+        self, session_id: str, request_id: str, turn_id: str, text: str
+    ) -> Response:
+        """Handle one browser instruction, keeping its identity across lost replies.
+
+        Registration commits before inference starts. A duplicate request reads
+        the old outcome rather than asking a model to perform the action again.
+        """
+        from voicecart.request_recovery import RequestTurnCancelled
+
+        try:
+            fresh, record = self.requests.register(
+                session_id, request_id, turn_id, text
+            )
+        except RequestTurnCancelled:
+            return Response("cancelled", "", session_id, turn_id)
+        if not fresh:
+            return self.instruction_status(session_id, request_id)
+        result = self.final(
+            session_id,
+            Transcript(TranscriptKind.FINAL, text, turn_id),
+            operation_id=str(record["operation_id"]),
+        )
+        if result.code not in ("outcome_unknown", "outcome_pending", "busy"):
+            self.requests.finish(session_id, request_id, result)
+        return result
+
+    def instruction_status(
+        self, session_id: str, request_id: str, *, cancel=False
+    ) -> Response:
+        """Recover presentation from a receipt; status lookup never adds an item."""
+        from voicecart.request_recovery import decode_response
+
+        record = self.requests.lookup(session_id, request_id)
+        if record is None:
+            if cancel:
+                self.cancel(session_id)
+                return Response(
+                    "cancelled",
+                    "The instruction was stopped before it was accepted.",
+                    session_id,
+                    "",
+                )
+            return Response(
+                "request_pending",
+                "The original request has no verified outcome yet. Retry its original identity or stop it.",
+                session_id,
+                "",
+            )
+        if record["response"]:
+            return decode_response(record["response"])
+        if cancel:
+            # The same session lock used by cart writes fences an unfinished
+            # command before we decide whether it committed or was cancelled.
+            self.cancel(session_id)
+        receipt = self.cart.read_receipt(session_id, str(record["operation_id"]))
+        if receipt is not None:
+            result = self.confirmed_receipt(session_id, receipt.turn_id, receipt)
+            self.requests.finish(session_id, request_id, result)
+            return result
+        if cancel:
+            result = Response(
+                "cancelled",
+                "The original instruction was stopped; no add from this request committed.",
+                session_id,
+                str(record["turn_id"]),
+            )
+            self.requests.finish(session_id, request_id, result)
+            return result
+        return Response(
+            "request_pending",
+            "The original instruction is still unverified. Check the same request or stop it before a new instruction.",
+            session_id,
+            str(record["turn_id"]),
+            operation_id=str(record["operation_id"]),
+        )
+
     def retry(self, session_id: str, operation_id: str) -> Response:
         try:
             command = self.cart.load_command(session_id, operation_id)
@@ -203,7 +320,9 @@ class ShoppingApplication:
             )
 
     @timed("application.add")
-    def _add(self, session_id: str, turn_id: str, intent: Intent) -> Response:
+    def _add(
+        self, session_id: str, turn_id: str, intent: Intent, operation_id=None
+    ) -> Response:
         pending = self.cart.pending(session_id)
         if pending:
             return self.remember(
@@ -225,7 +344,7 @@ class ShoppingApplication:
             command = AddCommand(
                 session_id,
                 turn_id,
-                str(uuid.uuid4()),
+                operation_id or str(uuid.uuid4()),
                 "exact",
                 SearchRequest(constraints),
                 offer.variant_id,
@@ -238,7 +357,11 @@ class ShoppingApplication:
             and intent.search.route is RetrievalRoute.STRUCTURED
         ):
             command = AddCommand(
-                session_id, turn_id, str(uuid.uuid4()), "cheapest", intent.search
+                session_id,
+                turn_id,
+                operation_id or str(uuid.uuid4()),
+                "cheapest",
+                intent.search,
             )
         elif intent.search is not None and intent.search.route is RetrievalRoute.EXACT:
             result = self.catalogue.search(intent.search)
@@ -255,7 +378,7 @@ class ShoppingApplication:
             command = AddCommand(
                 session_id,
                 turn_id,
-                str(uuid.uuid4()),
+                operation_id or str(uuid.uuid4()),
                 "exact",
                 intent.search,
                 item.variant.variant_id,
@@ -358,7 +481,9 @@ class ShoppingApplication:
         )
 
     @timed("application.final")
-    def final(self, session_id: str, transcript: Transcript) -> Response:
+    def final(
+        self, session_id: str, transcript: Transcript, *, operation_id=None
+    ) -> Response:
         turn_id = transcript.turn_id
         try:
             if not self.sessions.is_active(session_id, turn_id):
@@ -389,7 +514,7 @@ class ShoppingApplication:
                 return replace(self.repeat(session_id), turn_id=turn_id)
             if control in ("stop", "cancel", "never mind"):
                 return self.cancel(session_id)
-            state = self.database.inspect()
+            state = self.source.inspect()
             if not state["populated"]:
                 return self.error(
                     session_id,
@@ -414,11 +539,11 @@ class ShoppingApplication:
                     "Local language inference is not configured. Set a verified local model and digest before using natural-language shopping.",
                 )
             intent = self.interpreter.interpret(
-                transcript.text, self.database.vocabulary()
+                transcript.text, self.source.vocabulary()
             )
             if not self.sessions.is_active(session_id, turn_id):
                 return Response("cancelled", "", session_id, turn_id)
-            if self.database.inspect()["revision"] != state["revision"]:
+            if self.source.inspect()["revision"] != state["revision"]:
                 return self.error(
                     session_id,
                     turn_id,
@@ -430,7 +555,7 @@ class ShoppingApplication:
             if intent.kind == "repeat":
                 return self.repeat(session_id)
             if intent.explicit_add:
-                return self._add(session_id, turn_id, intent)
+                return self._add(session_id, turn_id, intent, operation_id)
             if intent.search is None:
                 raise InterpretationError("What product should I search for?")
             return self.present(session_id, turn_id, intent.search)

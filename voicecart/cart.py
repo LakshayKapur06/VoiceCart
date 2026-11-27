@@ -247,7 +247,13 @@ class CartService:
             connection.execute(
                 "SELECT singleton FROM catalogue_state WHERE singleton=true FOR SHARE"
             )
-            snapshot = self.database.snapshot_in(connection)
+            # Cheapest requires the full eligible universe; exact adds do not.
+            snapshot = self.database.snapshot_in(
+                connection,
+                variant_ids=None
+                if command.selection == "cheapest"
+                else [command.variant_id],
+            )
             constraints = command.request.constraints
             cart = {
                 row["variant_id"]: row["quantity"]

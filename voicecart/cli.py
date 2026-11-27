@@ -20,7 +20,7 @@ from voicecart.audio import (
     TranscriptKind,
 )
 from voicecart.cart import AddCommand, CartError, CartService, OutcomeUnknown
-from voicecart.database import Database, DatabaseUnavailable, PublicationConflict
+from voicecart.database import DatabaseUnavailable, PublicationConflict
 from voicecart.domain import (
     HardConstraints,
     Money,
@@ -29,36 +29,22 @@ from voicecart.domain import (
     RetrievalRoute,
     SearchRequest,
 )
-from voicecart.embeddings import OllamaEncoder
 from voicecart.ingestion import ImportValidationError, load_import
-from voicecart.local_http import LocalJSONClient
-from voicecart.nlu import OllamaInterpreter
-from voicecart.search import PostgresCatalogue
 from voicecart.sessions import SessionError, SessionStore
 from voicecart.settings import ConfigurationError, Settings
 from voicecart.voice import (
     MicrophoneInput,
-    PiperSynthesizer,
     ResponseSpeaker,
     SoundDeviceOutput,
     VoiceError,
-    WhisperRecognizer,
 )
 
 
 def components(settings: Settings):
-    database = Database(settings.database_url)
-    client = LocalJSONClient(
-        settings.ollama_url, timeout=settings.timeout_seconds, max_bytes=1048576
-    )
-    interpreter = (
-        OllamaInterpreter(client, settings.nlu_model, settings.nlu_digest)
-        if settings.nlu_model and settings.nlu_digest
-        else None
-    )
-    encoder = OllamaEncoder(client, settings.encoder) if settings.encoder else None
-    catalogue = PostgresCatalogue(database, encoder)
-    return database, encoder, ShoppingApplication(database, interpreter, catalogue)
+    # Both interfaces use the same provider selection and local fallback rules.
+    from voicecart.composition import components as build
+
+    return build(settings)
 
 
 def interactive(
@@ -79,17 +65,17 @@ def interactive(
     speaker = None
     controller = HalfDuplexTurnController(audio_input=microphone)
     if voice:
-        if settings.asr is None:
+        if app.providers.recognizer is None:
             raise ConfigurationError(
                 "Configure the verified ASR file and SHA-256 for --voice"
             )
-        recognizer = WhisperRecognizer(settings.asr)
+        recognizer = app.providers.recognizer
     if speak:
-        if settings.voice is None or settings.voice_config is None:
+        if app.providers.synthesizer is None:
             raise ConfigurationError(
                 "Configure verified Piper voice and config files for --speak"
             )
-        synthesizer = PiperSynthesizer(settings.voice, settings.voice_config)
+        synthesizer = app.providers.synthesizer
         fallback = None
         if settings.fallback:
             fallback = CachedSpeechPrompt.from_wav(

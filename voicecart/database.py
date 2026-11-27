@@ -191,7 +191,12 @@ class Database:
             ).fetchone()["n"]
             return state
 
-    def snapshot_in(self, connection) -> Snapshot:
+    def snapshot_in(self, connection, *, variant_ids=None, product_id=None) -> Snapshot:
+        """Read one consistent catalogue view, optionally limited to exact IDs.
+
+        Full search/minimum proofs use the complete view. Cart lines and direct
+        product lookups need only their own rows, so they avoid loading N items.
+        """
         state = dict(
             connection.execute(
                 "SELECT * FROM catalogue_state WHERE singleton=true"
@@ -203,12 +208,17 @@ class Database:
         products = {
             product.product_id: product
             for product in (
-                Product(**row) for row in connection.execute("SELECT * FROM products")
+                Product(**row)
+                for row in connection.execute(
+                    "SELECT * FROM products WHERE (%s::text IS NULL OR product_id=%s) AND (%s::text[] IS NULL OR product_id IN (SELECT product_id FROM variants WHERE variant_id=ANY(%s::text[])))",
+                    (product_id, product_id, variant_ids, variant_ids),
+                )
             )
         }
         variants = []
         for row in connection.execute(
-            "SELECT to_jsonb(p) AS product,to_jsonb(v) AS variant FROM variants v JOIN products p USING(product_id) ORDER BY v.variant_id"
+            "SELECT to_jsonb(p) AS product,to_jsonb(v) AS variant FROM variants v JOIN products p USING(product_id) WHERE (%s::text IS NULL OR p.product_id=%s) AND (%s::text[] IS NULL OR v.variant_id=ANY(%s::text[])) ORDER BY v.variant_id",
+            (product_id, product_id, variant_ids, variant_ids),
         ):
             product = Product(**row["product"])
             products[product.product_id] = product
@@ -238,12 +248,14 @@ class Database:
         return Snapshot(state, catalogue, items)
 
     @timed("database.snapshot")
-    def snapshot(self) -> Snapshot:
+    def snapshot(self, *, variant_ids=None, product_id=None) -> Snapshot:
         with self.connect() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            return self.snapshot_in(connection)
+            return self.snapshot_in(
+                connection, variant_ids=variant_ids, product_id=product_id
+            )
 
     @timed("database.vocabulary")
     def vocabulary(self) -> dict[str, dict[str, str]]:

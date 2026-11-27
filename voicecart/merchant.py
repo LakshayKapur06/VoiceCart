@@ -69,7 +69,7 @@ class LocalMerchantAdapter:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            snapshot = self.database.snapshot_in(connection)
+            snapshot = self.database.snapshot_in(connection, product_id=product_id)
             items = [
                 item for item in snapshot.items if item.product.product_id == product_id
             ]
@@ -101,7 +101,7 @@ class LocalMerchantAdapter:
             )
         ):
             raise ValueError("Bounded variant IDs required")
-        snapshot = self.database.snapshot()
+        snapshot = self.database.snapshot(variant_ids=variant_ids)
         by_id = {item.variant.variant_id: item.variant for item in snapshot.items}
         return [
             {

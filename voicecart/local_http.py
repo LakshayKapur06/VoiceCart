@@ -82,6 +82,8 @@ class LocalJSONClient:
 
     @timed("http.local_request")
     def request(self, path: str, payload: dict | None = None) -> dict:
+        from voicecart.policy import remaining
+
         if not path.startswith("/api/") or "?" in path or "#" in path or ".." in path:
             raise ValueError("Unsupported local endpoint")
         data = (
@@ -95,8 +97,9 @@ class LocalJSONClient:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with self.opener.open(request, timeout=self.timeout) as response:
+            with self.opener.open(request, timeout=remaining(self.timeout)) as response:
                 body = response.read(self.max_bytes + 1)
+            remaining(self.timeout)
             if len(body) > self.max_bytes:
                 raise LocalServiceError("Local response exceeds size limit")
             result = strict_json(body.decode("utf-8"))

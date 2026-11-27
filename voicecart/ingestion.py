@@ -178,6 +178,22 @@ def parse_import(document: dict, *, now: datetime | None = None) -> CatalogueImp
                 require_text(record.get(key), key)
             if record.get("brand") is not None:
                 require_text(record["brand"], "brand")
+            # Raw provenance can be flexible, but these fields are consumed by
+            # browser controls. Reject shapes that would break their contract.
+            images = record.get("images", [])
+            if not isinstance(images, list) or len(images) > 100:
+                raise ValueError("images must be a bounded array")
+            for image in images:
+                if not isinstance(image, dict) or any(
+                    value is not None
+                    and (not isinstance(value, str) or len(value) > 4000)
+                    for key, value in image.items()
+                    if key in ("large", "hi_res", "thumb")
+                ):
+                    raise ValueError("Invalid image metadata")
+            attributes = record.get("attributes", {})
+            if not isinstance(attributes, dict) or len(attributes) > 200:
+                raise ValueError("attributes must be a bounded object")
     except (ValueError, TypeError):
         issues.append("metadata: invalid provenance, parent, brand or document size")
     if issues:

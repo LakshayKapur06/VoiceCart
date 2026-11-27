@@ -40,6 +40,12 @@ class Settings:
     voice_config: FileArtifact | None = None
     fallback: FileArtifact | None = None
     timeout_seconds: float = 30.0
+    profile: str = "core-local"
+    groq_key_file: Path | None = None
+    deepgram_key_file: Path | None = None
+    cloud_stt: bool = False
+    cloud_tts: bool = False
+    cloud_model: str = "openai/gpt-oss-20b"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -85,6 +91,9 @@ class Settings:
             raise ConfigurationError("Invalid inference timeout") from exc
         if not 1 <= timeout <= 120:
             raise ConfigurationError("Inference timeout must be 1–120 seconds")
+        profile = os.environ.get("VOICECART_PROFILE", "core-local")
+        if profile not in ("core-local", "demo-hybrid"):
+            raise ConfigurationError("Choose core-local or demo-hybrid")
         return cls(
             database,
             os.environ.get("VOICECART_OLLAMA_URL", "http://127.0.0.1:11434"),
@@ -96,4 +105,14 @@ class Settings:
             artifact("VOICECART_VOICE_CONFIG"),
             artifact("VOICECART_FALLBACK"),
             timeout,
+            profile,
+            Path(os.environ["VOICECART_GROQ_KEY_FILE"])
+            if os.environ.get("VOICECART_GROQ_KEY_FILE")
+            else None,
+            Path(os.environ["VOICECART_DEEPGRAM_KEY_FILE"])
+            if os.environ.get("VOICECART_DEEPGRAM_KEY_FILE")
+            else None,
+            os.environ.get("VOICECART_CLOUD_STT", "0") == "1",
+            os.environ.get("VOICECART_CLOUD_TTS", "0") == "1",
+            os.environ.get("VOICECART_CLOUD_MODEL", "openai/gpt-oss-20b"),
         )

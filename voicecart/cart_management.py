@@ -26,14 +26,21 @@ class CartManagement:
         self.database = database
         self.sessions = SessionStore(database)
 
-    def receipt(self, session, operation):
+    def receipt(self, session, operation, *, fingerprint=None):
+        """Read a receipt; mutation recovery also checks the original request.
+
+        An operation ID names one request forever. A connection failure must not
+        let a changed request borrow an older request's successful receipt.
+        """
         uuid_text(operation)
         with self.database.connect() as connection:
             self.sessions.require(connection, session)
             row = connection.execute(
-                "SELECT receipt FROM cart_adjustments WHERE operation_id=%s AND session_id=%s",
+                "SELECT fingerprint,receipt FROM cart_adjustments WHERE operation_id=%s AND session_id=%s",
                 (operation, session),
             ).fetchone()
+            if row and fingerprint is not None and row["fingerprint"] != fingerprint:
+                raise CartError("operation_identity_conflict")
             return row["receipt"] if row else None
 
     def set_quantity(self, session, operation, variant, quantity, currency):
@@ -76,7 +83,9 @@ class CartManagement:
                     connection.execute(
                         "LOCK TABLE catalogue_state,products,variants IN SHARE MODE"
                     )
-                    snapshot = self.database.snapshot_in(connection)
+                    snapshot = self.database.snapshot_in(
+                        connection, variant_ids=[variant]
+                    )
                     item = next(
                         (
                             row
@@ -119,14 +128,14 @@ class CartManagement:
                 )
         except (DatabaseUnavailable, psycopg.OperationalError):
             try:
-                receipt = self.receipt(session, operation)
+                receipt = self.receipt(session, operation, fingerprint=fingerprint)
             except (DatabaseUnavailable, psycopg.Error):
                 receipt = None
             if receipt:
                 return receipt
             raise OutcomeUnknown() from None
         try:
-            receipt = self.receipt(session, operation)
+            receipt = self.receipt(session, operation, fingerprint=fingerprint)
         except (DatabaseUnavailable, psycopg.Error):
             raise OutcomeUnknown() from None
         if receipt is None:
@@ -139,12 +148,14 @@ class CartManagement:
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
             self.sessions.require(connection, session)
-            snapshot = self.database.snapshot_in(connection)
             lines = list(
                 connection.execute(
                     "SELECT variant_id,quantity FROM cart_items WHERE session_id=%s ORDER BY variant_id",
                     (session,),
                 )
+            )
+            snapshot = self.database.snapshot_in(
+                connection, variant_ids=[row["variant_id"] for row in lines]
             )
         by_id = {item.variant.variant_id: item for item in snapshot.items}
         subtotals: dict[str, int] = {}

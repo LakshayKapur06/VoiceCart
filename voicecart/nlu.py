@@ -319,11 +319,40 @@ def validate_interpretation(
         require_integer(quantity, "quantity", 1)
         if quantity > 99:
             raise InterpretationError("Please request at most 99 units")
-    elif explicit_add and re.search(
-        r"\b(?:add|put)\s+(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\b",
-        normalized,
-    ):
-        raise InterpretationError("Quantity was not safely extracted")
+    if explicit_add:
+        # A model may omit a number or quote a different number from the budget.
+        # Check the action's own quantity before allowing the default of one.
+        words = "|".join((*NUMBERS, *SCALES, "and"))
+        number = rf"(?:-?\d+(?:\.\d+)?|(?:{words})(?:[ -]+(?:{words}))*)"
+        unsupported = r"(?:zero|minus|negative|half|pair|couple|few|several|dozen|more)"
+        patterns = (
+            rf"\b(?:add|put)\s+(?:(?:exactly|another|a|an)\s+)?(?P<value>{number}|{unsupported})\b",
+            rf"\bquantity\s+(?:of\s+)?(?P<value>{number}|{unsupported})\b",
+            rf"\b(?P<value>{number})\s+(?:units?|items?|copies|times)\b",
+        )
+        identifier = raw["identifier"]
+        id_spans = (
+            [
+                m.span()
+                for m in re.finditer(re.escape(identifier["value"]), transcript, re.I)
+            ]
+            if identifier
+            else []
+        )
+        for pattern in patterns:
+            for match in re.finditer(pattern, normalized):
+                start, end = match.span("value")
+                # Numeric product IDs are identities, not requested quantities.
+                if any(left <= start and end <= right for left, right in id_spans):
+                    continue
+                try:
+                    requested = whole_number(match["value"])
+                except (ValueError, TypeError) as exc:
+                    raise InterpretationError(
+                        "Please clarify the requested quantity"
+                    ) from exc
+                if raw["quantity"] is None or requested != quantity:
+                    raise InterpretationError("Quantity was not safely extracted")
     limit = None
     bounds = list(BOUND.finditer(transcript))
     if len(bounds) > 1:

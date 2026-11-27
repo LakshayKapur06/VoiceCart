@@ -128,8 +128,8 @@ class ExtendedTransactionTests(unittest.TestCase):
         with patch("voicecart.sessions.datetime") as clock:
             clock.now.return_value = now
 
-            def delayed(connection):
-                result = snapshot(connection)
+            def delayed(connection, **filters):
+                result = snapshot(connection, **filters)
                 clock.now.return_value = now + timedelta(hours=2)
                 return result
 
@@ -149,8 +149,8 @@ class ExtendedTransactionTests(unittest.TestCase):
         with patch("voicecart.sessions.datetime") as clock:
             clock.now.return_value = now
 
-            def delayed(connection):
-                result = snapshot(connection)
+            def delayed(connection, **filters):
+                result = snapshot(connection, **filters)
                 clock.now.return_value = now + timedelta(hours=2)
                 return result
 
