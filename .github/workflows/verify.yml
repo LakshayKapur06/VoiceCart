@@ -1,0 +1,26 @@
+name: Verify VoiceCart
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  engineering:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VOICECART_TEST_BACKEND: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: pip install '.[dev]'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: python scripts/verify.py --postgres --package --audit --coverage
+      - run: python -m scripts.run_browser
+      - run: npx tsc --strict --noEmit --module nodenext --target es2022 sdk/typecheck.mts
+      - run: npm audit --audit-level=low

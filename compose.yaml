@@ -25,15 +25,16 @@ services:
       VOICECART_OLLAMA_URL: http://host.docker.internal:11434
       VOICECART_HTTP_SECRET_FILE: /run/secrets/http_secret
       VOICECART_ADMIN_TOKEN_FILE: /run/secrets/admin_token
+      VOICECART_INTEGRATION_TOKEN_FILE: /run/secrets/integration_token
       VOICECART_PUBLIC_ORIGIN: http://localhost:8080
       VOICECART_INFERENCE_TIMEOUT: '120'
-    secrets: [database_password, http_secret, admin_token]
+    secrets: [database_password, http_secret, admin_token, integration_token]
     depends_on:
       db: {condition: service_healthy}
   backend:
     build: .
     environment: *backend_environment
-    secrets: [database_password, http_secret, admin_token]
+    secrets: [database_password, http_secret, admin_token, integration_token]
     ports: ['127.0.0.1:8080:8080']
     extra_hosts: ['host.docker.internal:host-gateway']
     depends_on:
@@ -52,3 +53,4 @@ secrets:
   database_password: {file: .secrets/database_password}
   http_secret: {file: .secrets/http_secret}
   admin_token: {file: .secrets/admin_token}
+  integration_token: {file: .secrets/integration_token}

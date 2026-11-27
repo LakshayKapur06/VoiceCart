@@ -3,7 +3,6 @@
 import argparse
 import json
 import platform
-import resource
 import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +12,7 @@ if __package__:
     from scripts.verify import isolated_postgres
 else:
     from verify import isolated_postgres
+from scripts.process_metrics import peak_rss
 from tests.database_support import fabricated_document, isolated_database
 from voicecart.domain import HardConstraints, SearchRequest
 from voicecart.ingestion import parse_import
@@ -88,9 +88,7 @@ def main():
             "p95_seconds": times[int(0.95 * (len(times) - 1))],
             "p99_seconds": None,
             "client_cpu_seconds": cpu,
-            "client_peak_rss_native_units": resource.getrusage(
-                resource.RUSAGE_SELF
-            ).ru_maxrss,
+            "client_peak_rss_native_units": peak_rss(),
         }
         if args.cart_users:
             import uuid

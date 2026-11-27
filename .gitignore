@@ -30,3 +30,5 @@ node_modules/
 playwright-report/
 test-results/
 .coverage.*
+# Personal study notes are generated locally, not shipped with the product.
+interview-preparation/

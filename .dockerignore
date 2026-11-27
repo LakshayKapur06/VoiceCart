@@ -14,3 +14,18 @@ playwright-report
 test-results
 .coverage*
 **/__pycache__
+# Keep owner data and personal preparation out of the builder's context too,
+# even though the Dockerfile copies only the application package.
+data
+catalogues
+backups
+models
+interview-preparation
+.aws
+.codex
+.agents
+*.wav
+*.pcm
+*.onnx
+*.gguf
+*.bin

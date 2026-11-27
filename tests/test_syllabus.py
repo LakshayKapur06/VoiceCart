@@ -93,9 +93,16 @@ class SyllabusPartitions(unittest.TestCase):
                 check=True,
             )
             parent = Path(folder) / ".secrets"
-            self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o700)
+            if __import__("os").name == "nt":
+                acl = subprocess.check_output(["icacls", str(parent)], text=True)
+                self.assertNotIn("(I)", acl)  # No inherited access grants.
+                self.assertNotIn("BUILTIN\\Users:", acl)
+                self.assertNotIn("Everyone:", acl)
+            else:
+                self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o700)
             for path in parent.iterdir():
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o444)
+                if __import__("os").name != "nt":
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o444)
                 self.assertNotIn(path.read_text().strip(), result.stdout)
             again = subprocess.run(
                 [sys.executable, str(script)],

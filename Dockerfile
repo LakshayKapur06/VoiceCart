@@ -3,7 +3,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app/voicecart
 COPY pyproject.toml README.md ./
 COPY voicecart ./voicecart
-RUN pip install --no-cache-dir . && useradd --uid 10001 --create-home voicecart
+ARG VOICECART_EXTRAS=""
+RUN if [ -n "$VOICECART_EXTRAS" ]; then pip install --no-cache-dir ".[${VOICECART_EXTRAS}]"; else pip install --no-cache-dir .; fi && useradd --uid 10001 --create-home voicecart
 USER voicecart
 EXPOSE 8080
 CMD ["python", "-m", "voicecart.server", "--host", "0.0.0.0"]

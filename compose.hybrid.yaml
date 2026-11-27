@@ -1,0 +1,14 @@
+# Layer after compose.yaml AND compose.local.yaml. Local stages remain fallback.
+# Create the two ignored secret files yourself; never put key values in .env.
+services:
+  backend:
+    environment:
+      VOICECART_PROFILE: demo-hybrid
+      VOICECART_GROQ_KEY_FILE: /run/secrets/groq_key
+      VOICECART_DEEPGRAM_KEY_FILE: /run/secrets/deepgram_key
+      VOICECART_CLOUD_STT: '1'
+      VOICECART_CLOUD_TTS: '1'
+    secrets: [groq_key, deepgram_key]
+secrets:
+  groq_key: {file: .secrets/groq_key}
+  deepgram_key: {file: .secrets/deepgram_key}

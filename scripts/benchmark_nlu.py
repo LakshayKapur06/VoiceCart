@@ -3,11 +3,11 @@
 import argparse
 import json
 import platform
-import resource
 import statistics
 import time
 from pathlib import Path
 
+from scripts.process_metrics import peak_rss
 from voicecart.local_http import LocalJSONClient
 from voicecart.nlu import PROMPT_VERSION, InterpretationError, OllamaInterpreter
 from voicecart.telemetry import measurements
@@ -91,12 +91,8 @@ def main():
                     "digest": args.digest,
                     "platform": platform.platform(),
                     "python": platform.python_version(),
-                    "client_peak_rss_native_units": resource.getrusage(
-                        resource.RUSAGE_SELF
-                    ).ru_maxrss,
-                    "client_cpu_seconds": resource.getrusage(
-                        resource.RUSAGE_SELF
-                    ).ru_utime,
+                    "client_peak_rss_native_units": peak_rss(),
+                    "client_cpu_seconds": time.process_time(),
                     "count": len(rows),
                     "correct": sum(row["correct"] for row in rows),
                     "mean_seconds": statistics.mean(times),

@@ -46,7 +46,9 @@ def main():
         runs.append(
             {
                 "count": int(count),
-                "passed": int(count) - failures - errors - skipped,
+                # unittest includes class-setup skips in this number, even
+                # though those skipped methods were never counted as run.
+                "passed": None if skipped else int(count) - failures - errors,
                 "failed": failures,
                 "errored": errors,
                 "skipped": skipped,

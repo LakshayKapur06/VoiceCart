@@ -1,5 +1,6 @@
 """Destructive fixtures require the test runner's owned, temporary database."""
 
+import json
 import os
 import re
 import unittest
@@ -19,9 +20,24 @@ def isolated_database() -> Database:
     config = parse_local_dsn(dsn)
     owned = Path(root).resolve()
     host = Path(config["host"]).resolve()
+    owned_socket = host.is_relative_to(owned)
+    owned_tcp = False
+    marker_file = owned / ".voicecart-test-service.json"
+    if config["host"] == "127.0.0.1" and marker_file.is_file():
+        marker = json.loads(marker_file.read_text())
+        if re.fullmatch(
+            r"vc-test-[a-f0-9]{32}", marker.get("cluster", "")
+        ) and config.get("port") == marker.get("port"):
+            with Database(dsn).connect() as connection:
+                owned_tcp = (
+                    connection.execute(
+                        "SELECT current_setting('cluster_name') AS name"
+                    ).fetchone()["name"]
+                    == marker["cluster"]
+                )
     if (
         not owned.name.startswith("vcpg-")
-        or not host.is_relative_to(owned)
+        or not (owned_socket or owned_tcp)
         or not re.fullmatch(r"vc_test_[a-f0-9]{16}", config["dbname"])
         or (owned / ".voicecart-test-owner").read_text() != config["dbname"]
     ):

@@ -16,7 +16,7 @@ class EvidenceIntegrityTests(unittest.TestCase):
                 "framework": "unittest",
                 "scope": "execution totals, not distinct methods across source/wheel runs",
                 "executed": 10,
-                "passed": 7,
+                "passed": None,
                 "failed": 1,
                 "errored": 1,
                 "skipped": 1,

@@ -1,0 +1,22 @@
+# Add to compose.yaml after explicitly provisioning models. Inference stays local.
+services:
+  backend:
+    build:
+      args:
+        VOICECART_EXTRAS: voice
+    volumes:
+      - ./.local/models:/models:ro
+    environment:
+      VOICECART_PROFILE: core-local
+      VOICECART_NLU_MODEL: qwen3:4b-instruct-2507-q4_K_M
+      VOICECART_NLU_DIGEST: 0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0
+      VOICECART_EMBED_MODEL: all-minilm:latest
+      VOICECART_EMBED_DIGEST: 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef
+      VOICECART_EMBED_DIMENSIONS: '384'
+      VOICECART_EMBED_SERIALIZER: metadata-prefix-256utf8bytes-v1
+      VOICECART_ASR_FILE: /models/ggml-base.en.bin
+      VOICECART_ASR_SHA256: a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+      VOICECART_VOICE_FILE: /models/en_US-ljspeech-medium.onnx
+      VOICECART_VOICE_SHA256: 6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22
+      VOICECART_VOICE_CONFIG_FILE: /models/en_US-ljspeech-medium.onnx.json
+      VOICECART_VOICE_CONFIG_SHA256: 141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860

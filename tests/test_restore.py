@@ -30,38 +30,77 @@ class RestoreTests(unittest.TestCase):
         config = conninfo_to_dict(original)
         name = "vc_restore_" + uuid.uuid4().hex
         target = make_conninfo(original, dbname=name)
-        binaries = Path(os.environ["VOICECART_TEST_PG_BIN"])
+        # Docker supplies its own tools; Windows removes empty environment values.
+        binaries = Path(os.environ.get("VOICECART_TEST_PG_BIN", ""))
         with psycopg.connect(original, autocommit=True) as admin:
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             try:
                 with tempfile.TemporaryDirectory(prefix="vc-restore-") as folder:
                     dump = Path(folder) / "backup.sql"
-                    subprocess.run(
-                        [
-                            str(binaries / "pg_dump"),
-                            "--dbname",
-                            original,
-                            "--file",
-                            str(dump),
-                        ],
-                        check=True,
-                        capture_output=True,
-                        timeout=30,
-                    )
-                    subprocess.run(
-                        [
-                            str(binaries / "psql"),
-                            "-v",
-                            "ON_ERROR_STOP=1",
-                            "--dbname",
-                            target,
-                            "--file",
-                            str(dump),
-                        ],
-                        check=True,
-                        capture_output=True,
-                        timeout=30,
-                    )
+                    docker = os.environ.get("VOICECART_TEST_DOCKER")
+                    container = os.environ.get("VOICECART_TEST_CONTAINER")
+                    if docker and container:
+                        saved = subprocess.run(
+                            [
+                                docker,
+                                "exec",
+                                container,
+                                "pg_dump",
+                                "-U",
+                                "postgres",
+                                "--dbname",
+                                config["dbname"],
+                            ],
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                        subprocess.run(
+                            [
+                                docker,
+                                "exec",
+                                "-i",
+                                container,
+                                "psql",
+                                "-U",
+                                "postgres",
+                                "-v",
+                                "ON_ERROR_STOP=1",
+                                "--dbname",
+                                name,
+                            ],
+                            input=saved.stdout,
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                    else:
+                        subprocess.run(
+                            [
+                                str(binaries / "pg_dump"),
+                                "--dbname",
+                                original,
+                                "--file",
+                                str(dump),
+                            ],
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                        subprocess.run(
+                            [
+                                str(binaries / "psql"),
+                                "-v",
+                                "ON_ERROR_STOP=1",
+                                "--dbname",
+                                target,
+                                "--file",
+                                str(dump),
+                            ],
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
                 restored = Database(target)
                 restored.check_ready()
                 self.assertEqual(restored.inspect(), database.inspect())

@@ -55,11 +55,14 @@ def package_check() -> None:
                 str(wheel),
             ]
         )
-        code = f"""import unittest, voicecart
+        code = f"""import unittest, voicecart, sys, json
 from pathlib import Path
 assert Path(voicecart.__file__).is_relative_to({str(env)!r}), voicecart.__file__
+sys.path.insert(0, {str(ROOT)!r})
+from scripts.test_results import Results
 suite=unittest.defaultTestLoader.discover({str(ROOT / "tests")!r}, top_level_dir={str(ROOT)!r})
-result=unittest.TextTestRunner(verbosity=0).run(suite)
+result=unittest.TextTestRunner(verbosity=0, resultclass=Results).run(suite)
+print("VOICECART_TEST_RESULTS=" + json.dumps(result.summary()))
 raise SystemExit(not result.wasSuccessful())
 """
         subprocess.run([str(python), "-I", "-c", code], cwd=temp, check=True)
@@ -67,6 +70,12 @@ raise SystemExit(not result.wasSuccessful())
 
 @contextmanager
 def isolated_postgres():
+    if os.name == "nt" or os.environ.get("VOICECART_TEST_BACKEND") == "docker":
+        from scripts.docker_test_database import isolated_docker_postgres
+
+        with isolated_docker_postgres():
+            yield
+        return
     import fasteners
     import pgserver
     import psycopg
@@ -177,11 +186,7 @@ def main() -> None:
                     "--branch",
                     "--source=voicecart",
                     "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "tests",
-                    "-q",
+                    "scripts.test_results",
                 ]
             )
             run([sys.executable, "-m", "coverage", "combine"])
@@ -197,7 +202,7 @@ def main() -> None:
             )
             run([sys.executable, "-m", "coverage", "report"])
         else:
-            run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"])
+            run([sys.executable, "-m", "scripts.test_results"])
         run([sys.executable, "-m", "compileall", "-q", "voicecart", "tests", "scripts"])
         run([sys.executable, "-m", "ruff", "check", "."])
         run([sys.executable, "-m", "ruff", "format", "--check", "."])

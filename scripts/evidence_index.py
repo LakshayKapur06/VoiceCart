@@ -15,7 +15,7 @@ def main():
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
     rows = []
-    for path in sorted(Path("docs/evidence").glob("20261103*/RUN.json")):
+    for path in sorted(Path("docs/evidence").glob("*/RUN.json")):
         data = json.loads(path.read_text())
         log = path.parent / "command.log"
         rows.append(

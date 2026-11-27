@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import platform
 import re
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,7 +39,7 @@ def identity() -> dict:
     digest = hashlib.sha256()
     for path in paths:
         if path.is_file():
-            digest.update(str(path).encode() + b"\0" + path.read_bytes())
+            digest.update(path.as_posix().encode() + b"\0" + path.read_bytes())
     versions = {}
     for package in (
         "psycopg",
@@ -57,8 +58,11 @@ def identity() -> dict:
             versions[package] = "not installed"
     for executable in ("node", "npm"):
         try:
+            command = shutil.which(executable)
+            if command is None:
+                raise OSError("Executable unavailable")
             versions[executable] = subprocess.check_output(
-                [executable, "--version"], text=True
+                [command, "--version"], text=True
             ).strip()
         except (OSError, subprocess.CalledProcessError):
             versions[executable] = "unavailable"
@@ -84,6 +88,21 @@ def write_new(path: Path, data) -> None:
 
 def test_counts(output: str):
     """Parse framework summaries; None means no test counts were reported."""
+    structured = [
+        json.loads(line.split("=", 1)[1])
+        for line in output.splitlines()
+        if line.startswith("VOICECART_TEST_RESULTS=")
+    ]
+    if structured:
+        return {
+            "framework": "unittest",
+            "scope": "executed methods; class fixtures listed separately",
+            **{
+                key: sum(row[key] for row in structured)
+                for key in ("executed", "passed", "failed", "errored", "skipped")
+            },
+            "fixtures": [item for row in structured for item in row["fixtures"]],
+        }
     runs = []
     for count, status in re.findall(
         r"Ran (\d+) tests? in [\d.]+s\s+\n\s*(OK[^\n]*|FAILED[^\n]*)", output
@@ -98,7 +117,9 @@ def test_counts(output: str):
         runs.append(
             {
                 "executed": int(count),
-                "passed": int(count) - failed - errored - skipped,
+                # A summary alone cannot distinguish a skipped method from a
+                # skipped class setup. Do not invent a pass count in that case.
+                "passed": None if skipped else int(count) - failed - errored,
                 "failed": failed,
                 "errored": errored,
                 "skipped": skipped,
@@ -108,7 +129,12 @@ def test_counts(output: str):
         return {
             "framework": "unittest",
             "scope": "execution totals, not distinct methods across source/wheel runs",
-            **{key: sum(row[key] for row in runs) for key in runs[0]},
+            **{
+                key: None
+                if any(row[key] is None for row in runs)
+                else sum(row[key] for row in runs)
+                for key in runs[0]
+            },
         }
     browser = {
         key: int(value)
