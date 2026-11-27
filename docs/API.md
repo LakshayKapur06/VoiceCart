@@ -60,3 +60,30 @@ All routes POST and require the configured merchant's admin bearer credential (o
 ## Errors and uncertainty
 
 400 invalid types/limits/schema or stale admin revision; 403 missing/expired/wrong role/tenant/origin/host; 404 unknown static/admin/merchant endpoint where implemented; 405 merchant method mismatch; 409 unverified/rejected/conflicting/uncertain cart or cancelled transcript/search; 429 rate window; 503 unavailable DB/model/runtime. Application query/retry may return HTTP200 with a non-success Response.code such as clarify/retry_rejected; clients must inspect it. Only a committed verified receipt is success. Infrastructure errors never return SQL, secrets or a fabricated transaction outcome. Socket saturation can close an excess connection; retain IDs exactly as for any unknown response.
+
+## November 17 additions and clarified recovery
+
+- Authenticated `GET /api/{tenant}/capabilities` returns profile, environment,
+  configured intent/speech flags, cloud speech flags, cart authority,
+  `natural_language_currency` and wire contract version. It never returns secrets.
+- `POST /api/{tenant}/query` now accepts `{request_id,turn_id,text}`. Retain the
+  exact body and UUID before sending. Legacy clients may omit request_id and use
+  turn_id as identity; new clients should always supply it. Same ID with changed
+  content rejects. A repeated request recovers its response/receipt without
+  rerunning interpretation or issuing another add.
+- `POST /api/{tenant}/query/status` accepts `{request_id,cancel:false}`; optional
+  `cancel:true` fences the current session turn and reconciles the receipt. Status
+  never initiates a cart write. `request_pending` is unresolved, not success.
+- `POST /api/{tenant}/cart/retry` consults the configured merchant authority.
+  External unresolved status stays pending; it cannot silently use the local cart.
+- A known cart rejection carries `outcome: rejected`. Unknown outcomes retain the
+  original identity; session/database/transport failures are not rollback proof.
+- Merchant API bearer authentication accepts a separately provisioned integration
+  key, limited to merchant routes. The key cannot import/administer. Catalogue
+  publishing requires administrator authority. SDK calls remain server-side.
+- Speech adapters must return consistent mono PCM16 chunks for one sample rate;
+  input PCM must have complete signed 16-bit frames and remain within 30 seconds.
+
+See [provider contracts](MERCHANT_SDK.md) for external authority and canonical
+types. API version 0.2.0 is an internal package version, not a promise of arbitrary
+platform/language compatibility or an externally accepted stable public API.

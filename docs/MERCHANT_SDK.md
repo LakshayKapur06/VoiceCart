@@ -1,52 +1,100 @@
-# Merchant contract, SDK and deployment models
+# Merchant integration contract
 
-Implemented: common Python MerchantAdapter protocol, actual LocalMerchantAdapter, authenticated merchant HTTP routes, server-side JavaScript SDK with TypeScript declarations, local session/search/lookup/refresh/add/quantity/receipt path. The customer/admin workflow uses the same local adapter for discovery, mutation and synchronization. Existing core eligibility/session/transaction/receipt logic is preserved.
+VoiceCart can sit behind a merchant BFF, run as a service, or be composed directly
+in Python. It adds evidence/eligibility rules, consistent claims, turn/list state
+and original-ID recovery around merchant-owned models and facts. It does not
+replace a merchant's inventory authority or checkout.
 
-Not implemented: Shopify, WooCommerce, Magento/Adobe Commerce, external merchant writes/webhooks, a published npm package or an operated managed cloud service. Their names describe extension targets, not supported integrations. Managed deployment is a documented topology requiring an operator, TLS, real merchant credentials/adapter and approved terms. No pretend merchant response is installed in production.
+## Independent server-side stages
 
-## System of record
+```python
+from voicecart.composition import components
+from voicecart.contracts import StageProviders, ValidatedIntentProvider
 
-For the local adapter, configured PostgreSQL is authoritative for local catalogue/cart/receipts only. Historical dataset offers remain stale/unknown and never become live Amazon inventory. For an external adapter, the merchant platform must own current product facts, price, stock, availability, cart and transaction outcomes. Discovery indexes are caches; refresh/revalidate against the merchant before writing, carry its durable idempotency key, and reconcile its authoritative outcome before confirmation. A timeout is not proof of either success or failure. Orders/checkout remain outside scope.
-
-Contract: search and exact lookup; atomic expected-revision synchronization; bounded offer refresh; session-scoped add and target-quantity/removal; operation status/receipt lookup. Local refresh rereads current PostgreSQL and cannot magically obtain upstream data. Local mutations require finalized explicit intent, stable operation ID, observed revision/unit price, current eligibility and immutable committed receipt. No automatic retry with a new operation ID occurs. The SDK does not retry writes implicitly.
-
-## Actual API and SDK
-
-All merchant operations below require a server-side scoped admin bearer credential. Base: /api/{merchant}/merchant/. POST sessions, search, lookup, refresh, cart, add, quantity, operation. Synchronization uses POST /api/{merchant}/admin/import with the documented full-snapshot schema and previous_revision. Customer browser cookies have no merchant/admin authority. Limits: 100 refresh IDs, quantity 1–99 (0 removes), 2 MiB JSON, configured rate/timeouts. Integer money beyond JavaScript's safe range is returned as decimal strings; the SDK forwards exact minor-unit strings unchanged. No currency conversion is implied.
-
-```js
-import {VoiceCartMerchantClient} from './sdk/voicecart.mjs';
-const client = new VoiceCartMerchantClient({
-  baseUrl: process.env.VOICECART_API_ORIGIN, // HTTPS for managed remote service
-  merchant: process.env.VOICECART_MERCHANT,
-  adminToken: process.env.VOICECART_MERCHANT_TOKEN // server only, never browser bundle
-});
-const {session_id} = await client.createSession();
-const results = await client.search('coffee maker', {currency: 'USD'});
-// Obtain explicit customer authorization and use only a current verified offer.
-// Historical metadata is discovery-only and will not authorize this operation.
-const item = results.items.find(item => item.can_add);
-if (item) {
-  const operation_id = crypto.randomUUID(); // persist BEFORE the request
-  const receipt = await client.addToCart(session_id, {
-    operation_id, variant_id: item.variant_id, quantity: 1,
-    currency: item.currency, revision: item.revision,
-    unit_price_minor: item.price_minor
-  });
-  console.log(receipt.status); // confirmation only after verified receipt
-}
+# Objects below are your trusted implementations, not shopper configuration.
+stages = StageProviders(
+    interpreter=ValidatedIntentProvider(merchant_extract_json),
+    source=merchant_source,       # inspect() state + vocabulary()
+    catalogue=merchant_catalogue, # search(SearchRequest) + lookup(identifier)
+    recognizer=merchant_stt,      # transcribe(pcm, turn, cancelled=...) -> Transcript
+    synthesizer=merchant_tts,     # synthesize(text) -> iterable[AudioChunk]
+    cart=merchant_cart,           # authoritative original-ID command/receipt rules
+    merchant=merchant_adapter,   # browser/SDK authority, same external cart
+)
+database, encoder, application = components(settings, stages)
 ```
 
-A merchant server/BFF owns end-customer authentication and maps its customers to VoiceCart sessions. Never expose its admin key in a widget or browser. Same-origin customer UI uses HttpOnly capabilities; wildcard cross-origin browser access is not enabled. SDK remote URLs require HTTPS; explicit loopback HTTP is allowed for development. Redirects are rejected to prevent credential forwarding. A failed write carries the caller's retained operation ID; inspect operation status and retry the identical authorized payload, never an invented replacement.
+This is contract-shaped sample code: supply actual implementations and settings.
+No sample variable is a working external platform integration. Omit a stage to
+select the configured reference implementation. Supply an encoder with the
+reference catalogue to replace just embeddings; a completely custom catalogue
+owns how it uses its own embeddings. Custom source reads existing facts from any
+database/API without mandatory copying into the reference product tables.
 
-## Isolation and topology
+Source state must include `populated`, timezone-aware `valid_until` and `revision`;
+its vocabulary maps supported aliases to canonical category/colour/size values.
+Catalogue results are canonical `domain.SearchResult`/`CatalogueItem` objects.
+Preserve explicit `UNKNOWN` facts, currency, freshness, claim scope and coverage.
+Never label a partial candidate set a complete cheapest-product proof.
 
-Self-hosted: merchant runs Compose/API plus a dedicated PostgreSQL database and separately provisioned local inference; source/platform refresh and secrets stay under its control. Managed option: operator runs those services, assigns each merchant a distinct database/credential/config and HTTPS API origin; merchant installs only the small server-side SDK/BFF integration. This topology is supported by configuration, not a claim that a managed service is currently deployed.
+Intent callbacks return `nlu.extraction_schema` output and pass shared validation.
+A fully typed trusted IntentProvider must enforce equivalent invariants itself.
+The supplied validator currently covers English/INR; additional language/currency
+grammars require separate quality and safety acceptance.
 
-Optional VOICECART_TENANTS_FILE is private JSON mapping canonical merchant IDs to database_url, admin_token_file and currency. Each entry requires a distinct database; duplicate physical database identity is rejected. Capabilities include tenant and role; wrong merchant credentials/session IDs fail. Maximum 16 explicitly configured merchants per process is a bounded prototype profile, not a measured tenancy capacity. Database, catalogue, cart, analytics and logs are isolated by tenant; TLS, rate limits, secret rotation, backups and retention remain operator responsibilities.
+STT accepts mono signed PCM16 at 16 kHz, at most 30 seconds, and returns a final
+Transcript. Partial/no-speech/error cannot authorize actions. TTS receives verified
+text and returns consistent mono PCM16 chunks with explicit sample rate. Review
+the transcript before submitting; synthesis must not turn speculative prose into
+an action or claim.
 
-External webhook adapters must verify signatures, event identity, ordering and source revision before publication; no webhook endpoint is invented before an actual merchant contract exists. Polling/full-snapshot synchronization is the implemented integration route. Preserve the protocol and conformance tests when adding an adapter; do not leak platform-specific error/transaction semantics into core authority.
+External cart adapters must preserve session ownership, stable identity/content
+binding, active-turn fencing, current facts, atomic effects and authoritative
+receipts. Implement `CartProvider` and `MerchantAdapter` against the same system.
+Keep uncertainty explicit. If the external system has no idempotency/receipt
+primitive, implement an authoritative bridge before enabling voice writes;
+deduplicating only inside this process is insufficient. No local write fallback
+is allowed after an uncertain external write.
 
-## Verification
+Core PostgreSQL request/session state remains required. Replacing product storage
+does not yet eliminate it. `WebApplication(..., providers={'tenant': stages})`
+accepts explicit in-process overrides. The environment registry currently configures
+local tenants; it does not dynamically load arbitrary Python adapter paths.
 
-`node --test sdk/*.test.mjs` against the disposable browser-driver server runs an actual local SDK→HTTP→PostgreSQL session/search/add/replay/receipt/refresh/quantity/remove flow. `npx tsc --strict --noEmit --module nodenext --target es2022 sdk/typecheck.mts` checks the declarations and required operation identity. Python tests compare adapter/core outcomes and create two actual isolated databases to test catalogue/auth/session isolation. Fixtures remain test-only and labelled. No external merchant certification is claimed.
+## JavaScript BFF SDK
+
+```javascript
+import {VoiceCartMerchantClient, VoiceCartError} from './sdk/voicecart.mjs';
+const client = new VoiceCartMerchantClient({
+  baseUrl: 'https://your-voicecart-service.example',
+  merchant: 'store',
+  integrationToken: process.env.VOICECART_INTEGRATION_TOKEN,
+});
+const {session_id} = await client.createSession();
+const results = await client.search('backpack', {currency:'INR'});
+// Create operation_id ONCE, save the whole intent in your own request state,
+// then call addToCart. On VoiceCartError retain error.operationId and reconcile.
+```
+
+The SDK has a deadline and disables redirects. It never automatically retries a
+write. `VoiceCartError.outcome` defaults to `unknown`; an HTTP/network error is not
+rollback proof. `operation(session,id)` reads the authority's status. Retry only
+the original authorized request/identity when the authority permits it.
+
+Use `.secrets/integration_token` for merchant session/search/lookup/refresh/cart/
+add/quantity/operation APIs. It cannot import a catalogue or use admin endpoints.
+Administrator credentials retain broader authority for backward compatibility;
+prefer a separate narrow credential. `synchronize` requires an explicit
+`adminToken`, which must stay only in a privileged publication process. No bearer
+credential may be embedded in a customer widget.
+
+## Conformance before claiming support
+
+Run the reference SDK test through `python -m scripts.run_browser`. A real adapter
+must additionally demonstrate: tenant isolation; expired session/offer rejection;
+search/filter/currency semantics; explicit unknown facts; changed-ID-content
+rejection; same-ID replay under parallel calls; lost response after commit;
+restart/status recovery; cancellation racing a write; source revision change;
+rate-limit/timeout behavior; and an authoritative receipt/remote effect match.
+Only the local adapter has completed repository conformance. No Shopify,
+WooCommerce or other external sandbox has been connected in this execution.

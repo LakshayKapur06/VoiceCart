@@ -1,19 +1,61 @@
-# Compose and local development
+# Windows / Docker setup and operation
 
-Status: configuration and native API/SQL boundaries tested; **container execution Not Run on this host because Docker is not installed**. Do not infer clean container boot, restart persistence, GPU access or Windows/macOS/Linux portability from static configuration. The image tags/digests were checked against official Docker Hub metadata on 2026-11-02. Maintain patch updates deliberately; a reproducible digest is not a security guarantee.
+The supported demo topology is a Windows browser, Docker Desktop with Linux
+containers, one backend process and PostgreSQL/pgvector. `compose.yaml` pins the
+database and Python base images. The optional voice build installs the pinned
+speech runtimes. `compose.local.yaml` mounts verified speech models read-only and
+configures the recorded Qwen/MiniLM identities. Ollama runs in a separate dedicated
+container provisioned by `scripts/provision-ollama.ps1` with ignored host storage.
 
-```sh
-python scripts/init_secrets.py
-docker compose config --quiet
-docker compose up --build
+Use the README's commands from the repository root. `scripts/start.ps1` creates
+fresh private secrets only when `.secrets` does not exist; it refuses to silently
+replace missing members of an existing secret set. `init-db` is a separate
+migration job. Normal startup checks schema but does not import products.
+
+Profiles:
+
+| Launcher | Effective files | Models / external calls |
+|---|---|---|
+| `-Profile structured` | `compose.yaml` | Structured browse/cart, no inference |
+| `-Profile local` | base + `compose.local.yaml` | Qwen/MiniLM on local Ollama; Whisper/Piper files |
+| `-Profile hybrid` | base + local + `compose.hybrid.yaml` | Explicit Groq/Deepgram preference; local fallback |
+
+Docker CLI can be on PATH or at
+`$env:LOCALAPPDATA/Programs/DockerDesktop/resources/bin/docker.exe`. Use that
+absolute path if `docker` is not discovered. Check Docker Desktop is using Linux
+containers. Never expose Ollama or PostgreSQL publicly for this demo.
+
+```powershell
+# If docker is not on PATH, substitute its full executable path.
+docker compose -f compose.yaml -f compose.local.yaml ps
+docker compose -f compose.yaml -f compose.local.yaml logs --tail 80 backend migrate
+docker compose -f compose.yaml -f compose.local.yaml stop
+docker start voicecart-local-models
+docker stop voicecart-local-models
 ```
 
-Secrets are created explicitly in ignored .secrets files in an owner-only (0700) directory with read-only (0444) files readable by the unprivileged container mount, never printed or baked into images. Keep them private and do not recreate/rotate a PostgreSQL password without coordinating the existing database volume. The one-shot migration waits for healthy pgvector PostgreSQL; backend waits for migration success and serves the customer/admin assets from the same origin. One backend service suffices; separate frontend containers are unnecessary for static same-origin clients. No products are seeded. Use the explicit owner import workflow.
+Stopping preserves the normal named PostgreSQL volume and downloaded models.
+Do not use `down -v`, volume pruning or database resets as troubleshooting steps.
+Migrations are forward, numbered and checksum checked; back up before upgrading.
+Pin a release and test restoring that backup before changing a real deployment.
 
-Compose uses a named PostgreSQL volume, no published DB port and a localhost-only API port 8080. Backend runs as uid 10001 with a read-only root filesystem and writable temporary memory. The private parent directory prevents other host users from traversing to the read-only secret files; mounted files are readable by uid 10001. Verify actual secret mounts on your Compose platform. Do not copy these files into a publicly traversable directory. Health checks use /health, not a fabricated model readiness claim. Stop with docker compose down; restarting preserves the volume. Never use down --volumes against needed data. Back up and test restoration before any deliberate reset.
+Application state: normal database volume `voicecart_postgres_data`; local model
+store `.local/ollama`; speech files `.local/models`; secrets `.secrets`. Never put
+these into Git/build context. The image copies only package/manifests. The backend
+runs as UID 10001 with a read-only root filesystem and temporary `/tmp`.
 
-Ollama/model weights stay outside images. Docker Desktop uses host.docker.internal; Linux extra_hosts maps host-gateway. The host inference runtime must be reachable on the trusted interface/firewall while remaining protected from public networks. Default native clients permit loopback only; explicit VOICECART_TRUSTED_DATABASE_HOSTS=db and VOICECART_TRUSTED_INFERENCE_HOSTS=host.docker.internal authorize only the configured deployment service names. They are administrator-controlled allowlists, not request parameters. Configure pinned NLU/embedding digest groups when provisioned; the default Compose profile does not invent or download them. CPU works where the runtime supports it; NVIDIA GPU and Apple Metal run in the separately configured host runtime and require platform validation. Browser/host audio is not captured by a headless container.
+Verification owns separate randomly named containers with no persistent volume.
+Its marker/cluster/port checks reject arbitrary databases. Restore tests create
+and drop only a generated target inside that test service. The normal catalogue
+and merchant carts are not verification fixtures.
 
-Native API: initialize the explicit local DB with voicecart init-db; set VOICECART_HTTP_SECRET_FILE and VOICECART_ADMIN_TOKEN_FILE to provisioned private files, VOICECART_PUBLIC_ORIGIN=http://127.0.0.1:8080, then python -m voicecart.server. Default bind is loopback. Public deployment requires a TLS reverse proxy, a fixed public origin, backups, secret management, resource/rate controls and the owner acceptance in SECURITY_AND_PRIVACY.md. Managed hosting is an architecture option, not a deployed service.
+First-run fixes: if credentials are unreadable, inspect Windows ACLs from the
+account that created them; do not make them world-readable. If port 8080/11434
+is occupied, inspect the owner process instead of stopping unrelated services.
+Ollama model digest mismatch is a provisioning failure, not permission to weaken
+verification. Ensure CPU/RAM/disk are sufficient for multi-GB model downloads.
 
-S18 correction: the health probe uses localhost:8080 to match the strict configured PUBLIC_ORIGIN Host. A127.0.0.1 Host against that configuration is rejected intentionally. Real native Host regression/static checks pass; actual Docker boot/restart/mount checks remain Not Run. Use HUMAN_INVOLVEMENT_REQUIRED taskENV-DOCKER for a uniquely named disposable project/volume drill; no existing volume reset is authorized by this instruction.
+Public deployment remains separate: terminate TLS with a maintained server/proxy,
+set the exact public origin and trusted service hosts, protect secrets, agree on
+backup/RPO/RTO and rotate credentials deliberately. This loopback Compose check
+does not establish public hosting or GPU acceptance.

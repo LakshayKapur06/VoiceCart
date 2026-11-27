@@ -1,6 +1,14 @@
+> Updated November 17: current outcomes are in IMPLEMENTATION_STATUS.md and
+> COMPONENT_VERIFICATION.md. TEST_CASES.md is now a compact inventory of executed
+> methods linked to their source assertions. Older detailed lab records were
+> preserved in the verified local documentation archive. Historical counts below
+> remain dated examples, not the current release result. Local Docker boot/health
+> and Windows speech inference have now run; public TLS, GPU, physical devices,
+> representative users and external merchant acceptance remain open.
+
 # VoiceCart testing guide and practical/viva notes
 
-This guide maps techniques to the actual project. [TEST_CASES.md](TEST_CASES.md) contains a newly executed, source-linked record for each Python test, including the required ID/name/subsystem/designer/date/executor/preconditions/numbered actions/expected assertions/actual outcome/status/comments/postconditions/defect reference. [CFG_ANALYSIS.md](CFG_ANALYSIS.md) contains actual source line numbers, nodes/edges, three complexity calculations and structural independent paths. Historical S1–S7 counts are distinct from continued execution.
+This guide maps techniques to the actual project. [TEST_CASES.md](TEST_CASES.md) contains the current executed method inventory and source assertions; the archived historical lab-format records preserve their richer original metadata. [CFG_ANALYSIS.md](CFG_ANALYSIS.md) contains actual source line numbers, nodes/edges, three complexity calculations and structural independent paths. Historical S1–S7 counts are distinct from continued execution.
 
 ## Reproduce safely
 
@@ -174,6 +182,6 @@ Viva focus: explain why an LLM proposes intent while Python owns facts/writes; w
 
 ## Additive practical and current evidence — 3 November 2026
 
-Use [PROFESSOR_PRACTICAL_PACK](PROFESSOR_PRACTICAL_PACK.md) for exact fifteen-step presentation, concrete black-box tables, real money_text/rupees_to_minor CFGs/three complexity methods, feasible versus structural basis inputs, loop cases, verified commands and viva answers. [Quick checklist](PROFESSOR_DEMO_CHECKLIST.md) and [human register](HUMAN_INVOLVEMENT_REQUIRED.md) separate a witnessed practical from real device/user acceptance. [Additive report](ADDITIVE_EXECUTION_REPORT.md) indexes fresh215-method evidence and retained failed runs. S14/S15/November2 counts above are historical; do not compare percentages without the exact source denominator.
+Use [PROFESSOR_PRACTICAL_PACK](../IMPLEMENTATION_PLAN.md) for exact fifteen-step presentation, concrete black-box tables, real money_text/rupees_to_minor CFGs/three complexity methods, feasible versus structural basis inputs, loop cases, verified commands and viva answers. [Quick checklist](../IMPLEMENTATION_PLAN.md) and [human register](../IMPLEMENTATION_PLAN.md) separate a witnessed practical from real device/user acceptance. [Additive report](../IMPLEMENTATION_PLAN.md) indexes fresh215-method evidence and retained failed runs. S14/S15/November2 counts above are historical; do not compare percentages without the exact source denominator.
 
 Verification/CFG/test-report/load scripts now default to UTC run directories and accept --output-dir, refusing existing evidence outputs. Their direct-script entry points and module entry points are supported; run from repo root. Use python -m scripts.run_tests for named SQL methods; it owns disposable service state. Missing --postgres means skips and is not equivalent to the full accepted run. New current JSON retains commit/source fingerprint/runtime/command/outcome/warnings; same-agent repetition is not independent certification.

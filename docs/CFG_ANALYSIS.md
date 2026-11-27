@@ -1,3 +1,9 @@
+> Historical source-level CFG snapshot. Function shapes and line numbers can
+> change with implementation; regenerate with `python scripts/cfg_analysis.py`
+> before using a graph as current-source evidence. Statement/branch coverage for
+> the current run is in COMPONENT_VERIFICATION.md. A structural basis is not
+> evidence that every path was executed or feasible.
+
 # Source-level control-flow analysis
 
 Generated from actual current source. Nodes include explicit decisions, short-circuit Boolean tests, loops, returns/raises and context cleanup. Nested callable/comprehension frames and arbitrary implicit faults inside external calls are outside this intraprocedural convention. Declared try handlers are represented; this is not a claim of exhaustive exception/path coverage.
