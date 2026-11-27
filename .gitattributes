@@ -1,0 +1,4 @@
+# Execution logs are immutable evidence, including framework whitespace and
+# original line endings. Keep source-code whitespace checks enabled elsewhere.
+docs/evidence/**/command.log -text -whitespace
+docs/audit/**/*.log -text -whitespace

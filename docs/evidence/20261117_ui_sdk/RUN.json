@@ -1,0 +1,51 @@
+{
+  "runtime_versions": {
+    "psycopg": "3.3.6",
+    "coverage": "7.17.0",
+    "ruff": "0.14.2",
+    "mypy": "2.4.1",
+    "bandit": "1.9.4",
+    "pip-audit": "2.10.1",
+    "pgserver": "not installed",
+    "pywhispercpp": "1.5.1",
+    "piper-tts": "1.8.0",
+    "node": "v26.7.0",
+    "npm": "unavailable"
+  },
+  "commit_sha": "2815758c87939c5a93565842df7a8f38ac9a75af",
+  "working_tree_dirty": true,
+  "source_tree_sha256": "39564140b6670f3bc6fda14ad7a0e5bda40766b4404e9252cfe369f7bdaa3166",
+  "recorded_at_utc": "2026-11-17T11:31:58.051287+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.13.11",
+  "machine": "AMD64",
+  "reproduction": "Fresh execution by the same coding agent; not an independent third-party audit.",
+  "label": "S25-browser-sdk",
+  "command": [
+    ".\\.local\\audit-venv\\Scripts\\python.exe",
+    "-m",
+    "scripts.run_browser"
+  ],
+  "exit_code": 0,
+  "elapsed_seconds": 27.880078599991975,
+  "unittest_runs": [],
+  "reported_test_counts": {
+    "framework": "playwright",
+    "executed": 11,
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0,
+    "errored": null,
+    "note": "Framework summary does not separate assertion failures from errors."
+  },
+  "log": "docs\\evidence\\20261117_ui_sdk\\command.log",
+  "limitations": [
+    "Local disposable PostgreSQL is legacy development tooling, not a production deployment.",
+    "Model, physical-device, human, external-platform and legal acceptance are separate.",
+    "Tests that were not invoked are not passes."
+  ],
+  "warnings": [
+    "(node:25160) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.",
+    "\u00e2\u201e\u00b9 skipped 0"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "scope": "Observed tool responses during the November 12 audit; no production or model service access",
+  "npm": {
+    "command": "npm audit --json --cache .local/npm-cache",
+    "exit_code": 0,
+    "reported_vulnerabilities": 0,
+    "reported_total_dependencies": 26
+  },
+  "python_environment": {
+    "command": ".\\.local\\audit-venv\\Scripts\\python.exe -m pip_audit --skip-editable --progress-spinner off --cache-dir .local/pip-audit-cache",
+    "exit_code": 1,
+    "affected_package": "pip",
+    "installed_version": "25.3",
+    "reported_entries": 10,
+    "distinct_ids": ["PYSEC-2026-1796", "PYSEC-2026-2875", "PYSEC-2026-2876", "PYSEC-2026-196", "PYSEC-2026-3721"],
+    "reported_fix_versions": ["26.0", "26.1", "26.1.2", "26.2", "26.2.0"],
+    "warning": "Inherited VIRTUAL_ENV named another project, while pip-audit explicitly targeted VoiceCart audit-venv. No other project was installed into or modified."
+  },
+  "python_runtime_subset": {
+    "command": ".\\.local\\audit-venv\\Scripts\\python.exe -m pip_audit --disable-pip --no-deps -r docs/audit/2026-11-12/runtime-requirements.txt --progress-spinner off --cache-dir .local/pip-audit-cache",
+    "exit_code": 0,
+    "result": "No known vulnerabilities found",
+    "packages": ["psycopg==3.3.6", "psycopg-binary==3.3.6", "tzdata==2026.6"],
+    "warning": "Pinned subset without hashes; does not audit absent voice dependencies, OS/container packages, model weights or production."
+  }
+}

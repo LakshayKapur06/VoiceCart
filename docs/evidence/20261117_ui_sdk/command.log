@@ -1,0 +1,36 @@
+
+> voicecart-verification@0.1.0 test:browser
+> playwright test
+
+
+Running 11 tests using 1 worker
+
+(node:25160) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 tests\browser\admin.spec.mjs:4:1 › admin authentication, actual analytics, edit and provenance (3.0s)
+  ✓   2 tests\browser\customer.spec.mjs:4:1 › cancel fences a delayed search response from the visible results (1.6s)
+  ✓   3 tests\browser\customer.spec.mjs:15:1 › customer search, details, add, quantity, remove and reload recovery (2.0s)
+  ✓   4 tests\browser\customer.spec.mjs:39:1 › keyboard dialogs, shortcuts, semantic accessibility and responsive layout (2.4s)
+  ✓   5 tests\browser\customer.spec.mjs:51:1 › scripted-capture/ASR review and late-transcript cancellation never add (1.8s)
+  ✓   6 tests\browser\failure.spec.mjs:16:1 › permission denial retains text recovery and focus returns from details (1.5s)
+  ✓   7 tests\browser\failure.spec.mjs:28:1 › corrected transcript is the submitted text and speech failure preserves results (1.3s)
+  ✓   8 tests\browser\failure.spec.mjs:43:1 › expired capability and unavailable interpreter show recovery without cart success (861ms)
+  ✓   9 tests\browser\recovery.spec.mjs:3:1 › lost committed add response survives reload and retry without duplicate quantity (1.4s)
+  ✓  10 tests\browser\recovery.spec.mjs:27:1 › lost assistant response replays registered request without another add (1.4s)
+  ✓  11 tests\browser\recovery.spec.mjs:51:1 › desktop and narrow layouts retain readable controls and visible result area (1.1s)
+
+  11 passed (20.9s)
+
+> voicecart-verification@0.1.0 test:sdk
+> node --test sdk/*.test.mjs
+
+✔ SDK rejects insecure external origins and missing identities (1.928ms)
+✔ SDK actual local merchant session/search/add/replay/receipt/quantity/remove (698.4446ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 809.1449
