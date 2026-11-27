@@ -10,7 +10,6 @@ from dataclasses import asdict
 from urllib.parse import urlsplit
 
 from voicecart.application import Response
-from voicecart.audio import Transcript, TranscriptKind
 from voicecart.cart import CartError, OutcomeUnknown
 from voicecart.http_security import AccessDenied
 from voicecart.nlu import BOUND, rupees_to_minor
@@ -87,6 +86,29 @@ def customer(handler, tenant, resource):
     adapter = web.adapters[tenant]
     operation = None
     try:
+        if resource == "capabilities" and method == "GET":
+            settings = web.merchants[tenant].settings
+            return handler.reply(
+                200,
+                {
+                    "profile": settings.profile,
+                    "environment": web.environment,
+                    "intent": app.interpreter is not None,
+                    "speech_input": tenant in web.recognizers
+                    or settings.asr is not None,
+                    "speech_output": tenant in web.synthesizers
+                    or settings.voice is not None,
+                    "cloud_stt": settings.profile == "demo-hybrid"
+                    and settings.cloud_stt
+                    and bool(settings.deepgram_key_file),
+                    "cloud_tts": settings.profile == "demo-hybrid"
+                    and settings.cloud_tts
+                    and bool(settings.deepgram_key_file),
+                    "cart_authority": "merchant" if app.providers.merchant else "local",
+                    "natural_language_currency": "INR",
+                    "wire_contract": 1,
+                },
+            )
         if resource == "turns" and method == "POST":
             if app.cart.pending(identity):
                 return handler.reply(
@@ -185,8 +207,20 @@ def customer(handler, tenant, resource):
             return handler.reply(
                 200,
                 asdict(
-                    app.final(
-                        identity, Transcript(TranscriptKind.FINAL, body["text"], turn)
+                    app.instruction(
+                        identity, body.get("request_id", turn), turn, body["text"]
+                    )
+                ),
+            )
+        if resource == "query/status" and method == "POST":
+            body = handler.body()
+            if type(body.get("cancel", False)) is not bool:
+                raise ValueError("cancel must be a boolean")
+            return handler.reply(
+                200,
+                asdict(
+                    app.instruction_status(
+                        identity, body["request_id"], cancel=body.get("cancel", False)
                     )
                 ),
             )
@@ -248,17 +282,27 @@ def customer(handler, tenant, resource):
             return handler.reply(200, receipt)
         if resource == "cart/retry" and method == "POST":
             operation = handler.body()["operation_id"]
-            receipt = adapter.management.receipt(identity, operation)
-            if receipt:
-                return handler.reply(200, receipt)
+            # Ask the configured authority, not a local adapter's private fields.
+            status = adapter.operation(identity, operation)
+            if status.get("status") == "committed":
+                return handler.reply(200, status)
+            if app.providers.merchant is not None:
+                return handler.reply(
+                    200,
+                    {
+                        "code": "outcome_pending",
+                        "operation_id": operation,
+                        "text": "Merchant outcome is unresolved; retain the original request.",
+                    },
+                )
             return handler.reply(200, asdict(app.retry(identity, operation)))
         if resource == "transcribe" and method == "POST":
             body = handler.body()
             pcm = base64.b64decode(body["pcm_base64"], validate=True)
-            if not 0 < len(pcm) <= 960000:
+            if not 0 < len(pcm) <= 960000 or len(pcm) % 2:
                 raise ValueError("Capture at most 30 seconds")
             settings = web.merchants[tenant].settings
-            if settings.asr is None:
+            if settings.asr is None and tenant not in web.recognizers:
                 return handler.reply(
                     503, {"error": "Local ASR is not configured. Use text input."}
                 )
@@ -284,7 +328,9 @@ def customer(handler, tenant, resource):
             )
         if resource == "speak" and method == "POST":
             settings = web.merchants[tenant].settings
-            if settings.voice is None or settings.voice_config is None:
+            if tenant not in web.synthesizers and (
+                settings.voice is None or settings.voice_config is None
+            ):
                 return handler.reply(
                     503,
                     {
@@ -302,6 +348,14 @@ def customer(handler, tenant, resource):
             chunks = list(synthesizer.synthesize(text))
             if not chunks:
                 raise ValueError("No speech")
+            rate = chunks[0].sample_rate_hz
+            if any(
+                chunk.channels != 1
+                or chunk.sample_rate_hz != rate
+                or len(chunk.pcm_data) % 2
+                for chunk in chunks
+            ):
+                raise ValueError("Speech adapter must return consistent mono PCM16")
             output = io.BytesIO()
             with wave.open(output, "wb") as wav:
                 wav.setnchannels(1)
@@ -317,7 +371,15 @@ def customer(handler, tenant, resource):
                 "operation_id": operation,
             },
         )
-    except (CartError, SessionError):
+    except CartError:
+        return handler.reply(
+            409,
+            {
+                "error": "The cart authority rejected this request.",
+                "outcome": "rejected",
+            },
+        )
+    except SessionError:
         return handler.reply(
             409,
             {

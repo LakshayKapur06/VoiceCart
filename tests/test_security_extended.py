@@ -84,6 +84,14 @@ class ExtendedSecurityTests(unittest.TestCase):
                 self.assertEqual(self.raw("/api/local/merchant/" + name)[0], 403)
         self.assertEqual(self.raw("/api/local/admin/export", "GET")[0], 403)
 
+    def test_early_auth_rejection_consumes_valid_body_before_closing(self):
+        # On Windows, closing with unread bytes intermittently reset the socket
+        # before the client saw the 403. Exercise repeated, nontrivial frames.
+        body = json.dumps({"TEST-only": "x" * 65536})
+        for _ in range(12):
+            self.assertEqual(self.raw("/api/local/cancel", body=body)[0], 403)
+        self.assertEqual(self.request("sessions", {})[0], 201)
+
     def test_cookie_scope_https_flag_origin_cors_and_expiry(self):
         port = self.server.server_address[1]
         origin = f"https://localhost:{port}"

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import psycopg
 
-from voicecart.cli import components
+from voicecart.composition import components
 from voicecart.database import DatabaseUnavailable
 from voicecart.domain import require_currency
 from voicecart.events import EventStore
@@ -33,11 +33,17 @@ class Merchant:
     settings: Settings
     admin_hash: str
     currency: str = "INR"
+    integration_hash: str | None = None
 
 
 class WebApplication:
     def __init__(
-        self, merchants: dict[str, Merchant], secret: bytes, environment="development"
+        self,
+        merchants: dict[str, Merchant],
+        secret: bytes,
+        environment="development",
+        *,
+        providers=None,
     ):
         if environment not in ("test", "development", "merchant"):
             raise ValueError("Invalid deployment environment")
@@ -51,6 +57,11 @@ class WebApplication:
         self.speech_lock = threading.Lock()
         self.recognizers: dict[str, Any] = {}
         self.synthesizers: dict[str, Any] = {}
+        self.request_timeout = (
+            max(m.settings.timeout_seconds for m in merchants.values())
+            if merchants
+            else 30
+        )
         if not 1 <= len(merchants) <= 16:
             raise ValueError("Configure 1–16 explicitly isolated merchants")
         used = set()
@@ -61,7 +72,14 @@ class WebApplication:
                 c not in "0123456789abcdef" for c in merchant.admin_hash
             ):
                 raise ValueError("Invalid administrator credential hash")
-            database, encoder, app = components(merchant.settings)
+            if merchant.integration_hash is not None and (
+                len(merchant.integration_hash) != 64
+                or any(c not in "0123456789abcdef" for c in merchant.integration_hash)
+            ):
+                raise ValueError("Invalid integration credential hash")
+            database, encoder, app = components(
+                merchant.settings, (providers or {}).get(name)
+            )
             config = database._config
             identity = (config["host"], config.get("port", "5432"), config["dbname"])
             if identity in used:
@@ -69,7 +87,15 @@ class WebApplication:
             used.add(identity)
             database.check_ready()
             self.apps[name] = app
-            self.adapters[name] = LocalMerchantAdapter(app)
+            if app.providers.cart is not None and app.providers.merchant is None:
+                raise ValueError(
+                    "Custom cart authority needs a matching merchant adapter for web routes"
+                )
+            self.adapters[name] = app.providers.merchant or LocalMerchantAdapter(app)
+            if app.providers.recognizer is not None:
+                self.recognizers[name] = app.providers.recognizer
+            if app.providers.synthesizer is not None:
+                self.synthesizers[name] = app.providers.synthesizer
 
     @classmethod
     def from_env(cls):
@@ -84,6 +110,9 @@ class WebApplication:
                     "database_url": settings.database_url,
                     "admin_token_file": os.environ["VOICECART_ADMIN_TOKEN_FILE"],
                     "currency": os.environ.get("VOICECART_CURRENCY", "INR"),
+                    "integration_token_file": os.environ.get(
+                        "VOICECART_INTEGRATION_TOKEN_FILE"
+                    ),
                 }
             }
         merchants = {}
@@ -91,10 +120,21 @@ class WebApplication:
             token = Path(entry["admin_token_file"]).read_text().strip()
             if not 32 <= len(token) <= 256:
                 raise ValueError("Admin token must have 32–256 characters")
+            integration_file = entry.get("integration_token_file")
+            integration = (
+                Path(integration_file).read_text().strip() if integration_file else None
+            )
+            if integration is not None and not 32 <= len(integration) <= 256:
+                raise ValueError("Integration token must have 32–256 characters")
+            if integration == token:
+                raise ValueError("Use different admin and integration tokens")
             merchants[name] = Merchant(
                 replace(settings, database_url=entry["database_url"]),
                 hashlib.sha256(token.encode()).hexdigest(),
                 entry.get("currency", "INR"),
+                hashlib.sha256(integration.encode()).hexdigest()
+                if integration
+                else None,
             )
         return cls(
             merchants, secret, os.environ.get("VOICECART_ENVIRONMENT", "development")
@@ -217,14 +257,39 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Request body must be 1–2097152 bytes")
         if self.headers.get_content_type() != "application/json":
             raise ValueError("JSON required")
-        raw = strict_json(self.rfile.read(int(length)).decode())
+        raw = strict_json(self._body_bytes.decode())
         if not isinstance(raw, dict):
             raise ValueError("JSON object required")
         return raw
 
+    def capture_body(self):
+        """Consume a valid bounded frame before an early authorization reply.
+
+        Closing a Windows socket with unread request bytes can reset it before
+        the client receives its 403. Buffer bytes once, but parse JSON only in
+        routes that need it. This does not grant authority to the body content.
+        """
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") or len(lengths) > 1:
+            raise ValueError("Ambiguous request framing")
+        if not lengths:
+            return b""
+        value = lengths[0]
+        if not value.isdecimal() or not 0 <= int(value) <= 2 * 1024 * 1024:
+            raise ValueError("Invalid or oversized body")
+        data = self.rfile.read(int(value))
+        if len(data) != int(value):
+            raise ValueError("Incomplete request body")
+        return data
+
     def handle_request(self):
+        from voicecart.policy import turn_deadline
+
         start = time.perf_counter()
-        with measurements() as trace:
+        with (
+            measurements() as trace,
+            turn_deadline(self.server.application.request_timeout),
+        ):
             try:
                 return self._handle_request()
             finally:
@@ -261,6 +326,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_request(self):
         try:
+            self._body_bytes = self.capture_body()
             origin = self.headers.get("Origin")
             expected = os.environ.get("VOICECART_PUBLIC_ORIGIN") or "http://" + str(
                 self.server.server_address[0]
@@ -277,6 +343,10 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 return self.reply(429, {"error": "Rate limit; retry later"})
             return self.route()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # A disconnected browser cannot receive an error response. The
+            # original operation remains recoverable through its durable ID.
+            self.close_connection = True
         except (AccessDenied, SessionError):
             self.reply(403, {"error": "Access denied or session expired"})
         except (ValueError, TypeError, KeyError, UnicodeError):

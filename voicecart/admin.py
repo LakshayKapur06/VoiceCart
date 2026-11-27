@@ -16,12 +16,19 @@ from voicecart.local_http import LocalJSONClient, verify_model
 from voicecart.web_api import cookie, minor_units
 
 
-def authorized(handler, tenant):
+def authorized(handler, tenant, *, scope="admin"):
     web = handler.server.application
     token = handler.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         supplied = hashlib.sha256(token[7:].encode()).hexdigest()
         if hmac.compare_digest(supplied, web.merchants[tenant].admin_hash):
+            return
+        integration = web.merchants[tenant].integration_hash
+        if (
+            scope == "integration"
+            and integration
+            and hmac.compare_digest(supplied, integration)
+        ):
             return
         raise AccessDenied("Invalid merchant credential")
     web.auth.from_cookie(handler.headers.get("Cookie"), tenant, "admin")

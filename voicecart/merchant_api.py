@@ -10,7 +10,7 @@ from voicecart.web_api import minor_units
 
 
 def merchant(handler, tenant, resource):
-    authorized(handler, tenant)
+    authorized(handler, tenant, scope="integration")
     if handler.command != "POST":
         return handler.reply(405, {"error": "POST required"})
     body = handler.body()

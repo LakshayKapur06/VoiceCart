@@ -26,6 +26,9 @@ test('customer search, details, add, quantity, remove and reload recovery',async
  await page.getByRole('button',{name:/Your cart/}).click();
  const quantity=page.getByRole('spinbutton',{name:/Quantity for/});
  await quantity.fill('2');await page.getByRole('button',{name:'Update quantity'}).click();
+ // The edited input already says 2. Wait for the server outcome before reload.
+ await expect(page.locator('#pending')).toBeHidden();
+ await expect(page.getByRole('status')).toContainText('committed');
  await expect(quantity).toHaveValue('2');
  await page.getByRole('button',{name:'Close cart'}).click();await page.reload();
  await page.getByRole('button',{name:/Your cart/}).click();await expect(page.getByRole('spinbutton',{name:/Quantity for/})).toHaveValue('2');
