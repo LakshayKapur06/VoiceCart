@@ -25,13 +25,14 @@ def run(arguments: list[str], **kwargs) -> None:
 def package_check() -> None:
     with tempfile.TemporaryDirectory(prefix="vc-package-") as directory:
         temp = Path(directory)
+        # Build installs the backend from pyproject.toml in its own environment.
+        # A clean test runner does not need setuptools installed beforehand.
         run(
             [
                 sys.executable,
                 "-m",
                 "build",
                 "--wheel",
-                "--no-isolation",
                 "--outdir",
                 str(temp),
             ]
