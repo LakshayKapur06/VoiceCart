@@ -108,25 +108,28 @@ host, so fallback may time out or require text/structured controls instead.
 
 ## 4. Optional disposable catalogue for the video
 
-The normal application above and the labelled fixture demo are separate. For the
-fixture demo, stop its previous foreground process with Ctrl+C in its terminal
-before restarting it with these variables:
+The labelled fixture demo uses a disposable database. For Groq intent with
+local Whisper and Piper, start the verified Ollama service and run these commands
+from the repository root. Stop an existing fixture process with Ctrl+C before
+restarting it.
 
 ```powershell
 $env:VOICECART_PROFILE = 'demo-hybrid'
 $env:VOICECART_GROQ_KEY_FILE = (Resolve-Path .secrets\groq_key).Path
-$env:VOICECART_DEEPGRAM_KEY_FILE = (Resolve-Path .secrets\deepgram_key).Path
-$env:VOICECART_CLOUD_STT = '1'
-$env:VOICECART_CLOUD_TTS = '1'
+$env:VOICECART_CLOUD_STT = '0'
+$env:VOICECART_CLOUD_TTS = '0'
 .\.local\audit-venv\Scripts\python.exe -m scripts.demo --fixtures
 ```
 
 Open **http://127.0.0.1:8089**. These products are fabricated test facts, while
 inference and SQL effects are real. Never present them as live merchant inventory.
-For an independent-stage experiment, leave `VOICECART_CLOUD_STT` or
-`VOICECART_CLOUD_TTS` at `0` to keep that speech stage local. The normal `hybrid`
-launcher enables both speech stages; individual demo flags belong to this
-foreground Python process, not an already running Docker container.
+For a separate Deepgram experiment, set `VOICECART_DEEPGRAM_KEY_FILE` to the
+resolved path of `.secrets\deepgram_key`. Set `VOICECART_CLOUD_STT` or
+`VOICECART_CLOUD_TTS` to `1` for the stage you want to compare. These variables
+apply to this foreground Python process. The normal `hybrid` launcher activates
+both cloud speech stages. The current Groq-only page can show a local profile
+notice even though reviewed assistant text is sent to Groq. Use fixture requests
+and verify the data disclosure before a rehearsal with other participants.
 
 ## 5. Comparison and promotion gate
 

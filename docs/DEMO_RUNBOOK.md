@@ -3,12 +3,13 @@
 For the exact Windows key-file and activation steps, use
 [CLOUD_SETUP.md](CLOUD_SETUP.md). Its comparison gate is required before treating
 any cloud stage as an accepted replacement.
+Use the [testing guide](TESTING_GUIDE.md) for the rehearsal matrix and timing method.
 
 Use 1440×1000 or similar desktop capture, an English request, visible text and
 the cart receipt. The interface keeps controls/results together. A short video
 should explain one useful workflow and one failure guarantee, not hide long
 latency behind fabricated timing labels. Do not claim the <1.5-second acoustic
-target is met. The new Windows speech sample is slower than earlier M1 evidence.
+target is met. The latest Windows timing covers HTTP with fixture audio.
 
 ## Prepare
 
@@ -17,16 +18,15 @@ target is met. The new Windows speech sample is slower than earlier M1 evidence.
 2. Choose data: import an authorized current merchant snapshot for real offers,
    or run `python -m scripts.demo --fixtures` for explicitly fabricated products
    in a disposable labelled catalogue. The normal Compose database stays separate.
-3. For faster candidates, create eligible free accounts yourself, then privately
-   save `.secrets/groq_key` and `.secrets/deepgram_key` as plain key-only files.
-   Never paste values into chat, source, URLs, logs or a browser bundle.
-4. Start `scripts/start.ps1 -Profile hybrid` for the normal stack. For the disposable
-   fixture demo, set `VOICECART_PROFILE=demo-hybrid`, file-path variables
-   `VOICECART_GROQ_KEY_FILE`/`VOICECART_DEEPGRAM_KEY_FILE`, and optionally
-   `VOICECART_CLOUD_STT=1` / `VOICECART_CLOUD_TTS=1` before starting it. Each stage
-   is independently optional; local text/cart remain available.
-5. Warm the selected models with two harmless searches, then measure cold and
-   warm runs separately. Rehearse the exact facts/variants you will show.
+3. For a Groq rehearsal, privately save `.secrets/groq_key` as a plain key-only
+   file. Whisper and Piper stay local. Test Deepgram separately if you have an
+   eligible account. Keep keys out of chat, source, URLs, logs and the browser.
+4. Start `scripts/start.ps1 -Profile groq` for authorized merchant data or use
+   the [disposable fixture demo](CLOUD_SETUP.md#4-optional-disposable-catalogue-for-the-video)
+   for rehearsal. The structured controls and local profile remain available.
+5. Measure a first turn and warm turns separately. Before recording, do a short
+   voice search with playback to warm and check the actual speech stages.
+   Rehearse the exact variant and expected receipt you will show.
 
 ## Suggested 90–120 second recording
 
@@ -35,8 +35,9 @@ target is met. The new Windows speech sample is slower than earlier M1 evidence.
 - Show the selected local/hybrid profile and labelled catalogue source.
 - Record a bounded request, review/correct the transcript, then submit. Try
   “Find a black backpack under 2000 rupees.” Read the complete results.
-- Acknowledge the list; select an item or explicitly request
-  “Find the cheapest black backpack under 2000 rupees and add it to my cart.”
+- Select an item from the results or demonstrate a reviewed exact-variant
+  instruction in assistant mode. In the fixture demo use `Add variant ID v-cheap`.
+  The compound cheapest-and-add instruction still needs clarification on Groq.
 - Show the verified cart/receipt. Repeat the response and confirm quantity stays
   unchanged. Explain that a receipt proves the local cart write, not a purchase.
 - Briefly show the stage interface/composition and one lost-response regression.

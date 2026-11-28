@@ -10,24 +10,107 @@
 
 This guide maps techniques to the actual project. [TEST_CASES.md](TEST_CASES.md) contains the current executed method inventory and source assertions; the archived historical lab-format records preserve their richer original metadata. [CFG_ANALYSIS.md](CFG_ANALYSIS.md) contains actual source line numbers, nodes/edges, three complexity calculations and structural independent paths. Historical S1–S7 counts are distinct from continued execution.
 
-## Reproduce safely
+## 1. Run the automated gates
 
-```sh
-python -m pip install -e '.[dev,voice]'
-python scripts/verify.py --postgres --package --audit --coverage
-PYTHONPATH=. python scripts/test_report.py
-python scripts/cfg_analysis.py
-PYTHONPATH=. python scripts/stress.py
-npm ci
-npx playwright install chromium
-PYTHONPATH=. python scripts/browser_test_server.py
-# In a second terminal, while the disposable fixture driver runs:
-npm run test:browser
-npm run test:sdk
-npx tsc --strict --noEmit --module nodenext --target es2022 sdk/typecheck.mts
+Run from the repository root in PowerShell with Docker Desktop's Linux engine
+ready. Use the [README setup](../README.md) to create the venv and provision speech
+and Ollama before the live voice tests. The automated gates can run without models
+or provider keys.
+
+```powershell
+$vcPython = '.\.local\audit-venv\Scripts\python.exe'
+$vcRun = Join-Path '.local\acceptance' (Get-Date -Format 'yyyyMMdd-HHmmss')
+& $vcPython -m pip install -e '.[dev]'
+npm.cmd ci
+npx.cmd playwright install chromium
+& $vcPython scripts/verify.py --postgres --package --audit --coverage --output-dir $vcRun
+& $vcPython -m scripts.run_browser
+npx.cmd tsc --strict --noEmit --module nodenext --target es2022 sdk/typecheck.mts
+npm.cmd audit --audit-level=low
 ```
 
-The database driver owns a temporary socket, marker and database; guards reject normal owner DBs before destructive fixture setup. Stop the browser driver with Ctrl+C to tear it down. Test credentials/products are explicitly test-only. The real historical dataset is never replaced by fabricated UI products in normal operation. Without --postgres, DB tests skip and that run is not equivalent acceptance. Each optional device/model/manual scenario must be separately executed; no missing dependency or skipped test is counted as Pass.
+Run one command at a time and stop on a nonzero exit code. Inspect the first
+failing `CHECK:` and its error above the final exit code. If using installed
+Chrome, set `$env:VOICECART_BROWSER_CHANNEL = 'chrome'` before the browser command.
+`scripts.run_browser` owns port 8089 while it runs. Stop the separate fixture
+demo first if it is using that port.
+
+`verify.py` checks the source, the installed wheel, real PostgreSQL integrations,
+types, dependency advisories and coverage. `scripts.run_browser` runs Chromium and
+Node SDK scenarios against real HTTP and a runner-owned database. It supplies a
+scripted interpreter and simulated capture, so use the next section for production
+model and device behavior. The database guard refuses an owner database. A run
+with service tests skipped does not pass the full gate.
+
+## 2. Rehearse real voice and cart behavior
+
+Start the [disposable Groq fixture demo](CLOUD_SETUP.md#4-optional-disposable-catalogue-for-the-video)
+on `127.0.0.1:8089`. Use Groq for intent and the pinned local Whisper/Piper
+speech models. For a second run, stop the demo with Ctrl+C, set
+`$env:VOICECART_PROFILE = 'core-local'`, then start the same fixture command again.
+That run uses local Qwen with the same catalogue and speech models. Reopening the
+demo starts a fresh disposable database. Keep the normal merchant stack out of
+fault testing.
+
+| Test in the browser | Pass condition |
+|---|---|
+| Start and stop recording, then inspect the transcript before submission | Nothing is added while recording, reviewing or discarding. If the variant ID was misheard, record the raw transcript and correct it before submitting. |
+| Enable **Shopping assistant**, submit the reviewed instruction `Add variant ID v-cheap`, and enable **Speak responses** | Exactly one fixture backpack is added. Cart quantity is one. The on-screen receipt and meaningful spoken confirmation agree on item and quantity. |
+| Repeat the response, reload, and reopen the cart | The confirmation remains truthful and the same cart still has quantity one. Replay with the original operation ID is covered by the automated HTTP/SDK suites. |
+| Turn off Shopping assistant and search `backpack` with currency INR and a budget of ₹500 | **Strictly below** excludes the ₹500 fixture. **At most, inclusive** includes it. The cart stays unchanged. |
+| Submit a negated instruction, an ambiguous choice, an invalid quantity of 0 or 100, or an unacknowledged result ordinal | No cart write. The UI asks for clarification or explains the supported recovery. |
+| Stop during transcription, interpretation or playback. Deny microphone permission and try keyboard-only and NVDA navigation. | Stale results do not reappear. Stop does not reverse an already verified add. Typed search/cart remain usable and the user can understand the list and receipt. |
+| Test unavailable cloud intent and unavailable local intent in a disposable run | The configured fallback or explicit recovery appears. Transport failure may use Qwen within the remaining deadline. An ambiguous instruction does not get retried through another model. |
+
+Check a clean first launch, a normal restart, an actual microphone and speakers,
+quiet and moderate-noise input, and the exact demo phrases. Use the
+[manual acceptance matrix](../IMPLEMENTATION_PLAN.md#manual-acceptance-after-implementation)
+for import, stale stock/price, uncertain writes, and merchant sandbox checks.
+An incorrect or duplicate cart write, a false success receipt or a result that
+silently drops an explicit filter blocks acceptance even if the turn was fast. A safe rejection
+of a valid request is a functional miss to record separately.
+
+## 3. Measure speed and compare providers
+
+Use 20–30 matched pairs for a rehearsal comparison if the provider budget permits.
+Keep the machine, browser, catalogue revision, audio, reviewed text and speech
+settings fixed when comparing intent. Alternate which profile runs first across
+the matched trials. Record the first turn after restart separately from warm
+turns. Record actual provider use, including fallback, and keep failures,
+timeouts, unexpected clarifications and missing audio in the denominator.
+
+1. Use one recording that captures your voice, screen and speaker output on the
+   same clock. Mark last speech, Stop/upload, visible transcript, reviewed submit,
+   verified text/receipt and first meaningful audible words. Keep review time and
+   the length of the spoken reply separate. A chime, speech button press or full
+   WAV download cannot stand in for audible confirmation.
+2. Use browser Network timings for `transcribe`, `query` and `speak`. Use app
+   timings to divide `query` further into intent, lookup and cart verification.
+   Network timings are useful for diagnosis without treating them as acoustic
+   timings. Do not add parent and child spans that cover the same interval.
+3. Compare raw STT before corrections using the same audio clips. Count wrong or
+   missing IDs, amount/operator, quantity and negation. For intent, run the same
+   reviewed text through each provider separately. Use the unchanged
+   `tests/nlu_eval_v2.json` prompts plus fresh quantity and reference cases. The
+   [local evaluator](NLU_EVALUATION_20261103.md#reproduce) supports the current
+   Ollama service with `--url http://127.0.0.1:11434`. Compare exact matches and
+   critical slots, record unexpected calls/writes, and retain the per-case data.
+4. Save a row per attempt with profile/model, revision, expected/actual transcript
+   and outcome, cart quantity/receipt, the timestamps above, and failure reason.
+   Use authorized recordings or labelled fixtures. Report sample count, median
+   and slowest successful turn, plus failure and target-pass counts over all
+   attempts. This small rehearsal sample is not evidence for a production tail SLA.
+
+The existing latency target is **less than 1.5 seconds from the end of speech to
+the first meaningful audible response**. Report raw elapsed time as well as
+the separate review interval. A transcript-to-text, submit-to-receipt or HTTP WAV
+measurement answers a different question. In the November 28 Windows fixture run,
+one cold voice add took 6.84 s and three warm adds took 4.12–4.33 s from PCM upload
+to full WAV, with instant fixture review and pre-corrected IDs. This confirms the
+software path and leaves acoustic acceptance open. For model promotion, require
+at least baseline accuracy on the same bank and critical slots, zero wrong-action
+proposals on the measured bank, and a material speed improvement. See the
+[comparison gate and current benchmark](CLOUD_SETUP.md#5-comparison-and-promotion-gate).
 
 ## Black-box design: partitions and boundaries
 

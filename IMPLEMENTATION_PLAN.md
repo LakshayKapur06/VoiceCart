@@ -1,7 +1,7 @@
 # VoiceCart execution and next steps
 
-S22–S28 continue the prior S21 cycle. Baseline `2815758` is retained; all current
-changes are uncommitted. The [implementation ledger](docs/IMPLEMENTATION_STATUS.md)
+S22–S28 continue the prior S21 cycle. Baseline `2815758` remains in Git history.
+The [implementation ledger](docs/IMPLEMENTATION_STATUS.md)
 links actual checks. The [consolidated audit](VOICECART_FINAL_AUDIT_AND_PLAN.md)
 preserves finding IDs, rationale, historical performance and original requirements.
 
@@ -40,6 +40,9 @@ inventory or customers for fault injection.
 | MAN-15 | Review source/media/model/runtime rights and actual public markets/policy | Owner/legal approval before distribution; no unsupported compliance claims |
 
 ## Next sprint after this implementation: S29 acceptance
+
+Use the [testing guide](docs/TESTING_GUIDE.md) to run the automated gates,
+verify the real voice/cart path, and record comparable latency and quality results.
 
 1. Owner provides eligible provider accounts and local key files. Run the frozen
    authored NLU bank without tuning on it, plus unseen adversarial quantities,
