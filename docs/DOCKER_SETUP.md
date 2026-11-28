@@ -19,6 +19,7 @@ Profiles:
 |---|---|---|
 | `-Profile structured` | `compose.yaml` | Structured browse/cart, no inference |
 | `-Profile local` | base + `compose.local.yaml` | Qwen/MiniLM on local Ollama; Whisper/Piper files |
+| `-Profile groq` | base + local + `compose.groq.yaml` | Groq intent with local Qwen fallback; local Whisper/Piper, no Deepgram key |
 | `-Profile hybrid` | base + local + `compose.hybrid.yaml` | Explicit Groq/Deepgram preference; local fallback |
 
 Docker CLI can be on PATH or at

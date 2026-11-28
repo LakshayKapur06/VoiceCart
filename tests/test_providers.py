@@ -1,13 +1,16 @@
 """Provider tests use scripted transport only, never real cloud credits or models."""
 
+import io
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tests.test_nlu import VOCAB, extraction
 from voicecart.cloud import (
+    GROQ_PROPERTIES,
     DeepgramRecognizer,
     DeepgramSynthesizer,
     GroqInterpreter,
@@ -21,9 +24,55 @@ from voicecart.policy import FallbackInterpreter, turn_deadline
 from voicecart.settings import Settings
 
 
+def groq_reply(**fields):
+    output = dict.fromkeys(GROQ_PROPERTIES) | {"unresolved": False} | fields
+    return json.dumps(
+        {
+            "choices": [
+                {"finish_reason": "stop", "message": {"content": json.dumps(output)}}
+            ]
+        }
+    ).encode()
+
+
 class ProviderContracts(unittest.TestCase):
     def settings(self):
         return Settings("host=127.0.0.1 dbname=TEST_ONLY", profile="demo-hybrid")
+
+    def test_cloud_request_identifies_voicecart_to_provider(self):
+        opener = Mock()
+        response = opener.open.return_value
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b"{}"
+        with tempfile.TemporaryDirectory() as directory:
+            key_file = Path(directory) / "test-key"
+            key_file.write_text("test-key-only", encoding="utf-8")
+            provider = HTTPSProvider(key_file, "https://api.groq.com", opener=opener)
+            provider.request("/openai/v1/chat/completions", b"{}")
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.get_header("User-agent"), "VoiceCart")
+
+    def test_groq_schema_failure_does_not_try_another_model(self):
+        opener = Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            "https://api.groq.com/openai/v1/chat/completions",
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"error":{"code":"json_validate_failed"}}'),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            key_file = Path(directory) / "test-key"
+            key_file.write_text("test-key-only", encoding="utf-8")
+            transport = HTTPSProvider(key_file, "https://api.groq.com", opener=opener)
+            groq = GroqInterpreter(
+                self.settings(), None, transport=transport, budget=Mock()
+            )
+            local = Mock()
+            with self.assertRaises(InterpretationError):
+                FallbackInterpreter(groq, local).interpret("find backpack", VOCAB)
+            local.interpret.assert_not_called()
 
     def test_unused_cloud_speech_settings_do_not_load_keys_for_injected_stages(self):
         recognizer, synthesizer = Mock(), Mock()
@@ -71,34 +120,61 @@ class ProviderContracts(unittest.TestCase):
         adapter = GroqInterpreter(
             self.settings(), None, transport=transport, budget=budget
         )
-        transport.request.return_value = json.dumps(
-            {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {"content": json.dumps(extraction())},
-                    }
-                ]
-            }
-        ).encode()
+        transport.request.return_value = groq_reply(intent="search", query="backpack")
         self.assertEqual(adapter.interpret("find backpack", VOCAB).kind, "search")
         budget.reserve.assert_called_once()
-        raw = extraction(
+        first_request = json.loads(transport.request.call_args.args[1])
+        self.assertEqual(first_request["reasoning_effort"], "low")
+        transport.request.return_value = groq_reply(
             intent="add",
-            query=None,
-            category=None,
             add_evidence="add",
-            identifier={"kind": "sku", "value": "TEST-ID", "evidence": "TEST-ID"},
+            identifier_kind="sku",
+            identifier_value="TEST-ID",
         )
-        transport.request.return_value = json.dumps(
-            {
-                "choices": [
-                    {"finish_reason": "stop", "message": {"content": json.dumps(raw)}}
-                ]
-            }
-        ).encode()
         with self.assertRaises(InterpretationError):
             adapter.interpret("add eleven TEST-ID", {})
+        next_request = json.loads(transport.request.call_args.args[1])
+        self.assertEqual(
+            next_request["response_format"], first_request["response_format"]
+        )
+
+    def test_groq_literal_price_and_attributes_use_shared_validator(self):
+        transport = Mock()
+        adapter = GroqInterpreter(
+            self.settings(), None, transport=transport, budget=Mock()
+        )
+        utterance = "Show black backpacks at most 875 rupees"
+        transport.request.return_value = groq_reply(intent="search")
+        intent = adapter.interpret(utterance, VOCAB)
+        self.assertEqual(intent.constraints.category, "backpack")
+        self.assertEqual(intent.constraints.colour, "black")
+        self.assertEqual(intent.constraints.price_limit.amount.minor_units, 87500)
+        self.assertEqual(intent.constraints.price_limit.operator.value, "lte")
+        with self.assertRaises(InterpretationError):
+            adapter.interpret(utterance + " and under 900 rupees", VOCAB)
+
+    def test_groq_repairs_literal_imperative_but_rejects_missing_exact_reference(self):
+        transport = Mock()
+        adapter = GroqInterpreter(
+            self.settings(), None, transport=transport, budget=Mock()
+        )
+        transport.request.return_value = groq_reply(
+            intent="add",
+            quantity_value=17,
+            quantity_evidence="seventeen units",
+            identifier_kind="variant_id",
+            identifier_value="TEST-ID",
+        )
+        intent = adapter.interpret(
+            "Put seventeen units of variant ID TEST-ID in my cart", VOCAB
+        )
+        self.assertEqual(intent.quantity, 17)
+        self.assertEqual(intent.search.identifier.value, "TEST-ID")
+        transport.request.return_value = groq_reply(intent="add")
+        with self.assertRaises(InterpretationError):
+            adapter.interpret("Add variant ID backpack-7", VOCAB)
+        with self.assertRaises(InterpretationError):
+            adapter.interpret("Please do not add a backpack", VOCAB)
 
     def test_refusal_truncation_and_malformed_output_never_authorize(self):
         for reply in (

@@ -1,0 +1,12 @@
+# Add after compose.yaml and compose.local.yaml. Only intent leaves the device;
+# speech stays on the pinned local Whisper/Piper stages. Deepgram is not required.
+services:
+  backend:
+    environment:
+      VOICECART_PROFILE: demo-hybrid
+      VOICECART_GROQ_KEY_FILE: /run/secrets/groq_key
+      VOICECART_CLOUD_STT: '0'
+      VOICECART_CLOUD_TTS: '0'
+    secrets: [groq_key]
+secrets:
+  groq_key: {file: .secrets/groq_key}

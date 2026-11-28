@@ -56,6 +56,7 @@ ORDINALS = {
 NEGATED_ADD = re.compile(
     r"\b(?:don't|dont|do not|not|never|without)\b.*\b(?:add|put|cart)\b", re.I
 )
+CHEAPEST = re.compile(r"\b(?:cheapest|lowest price|least expensive)\b", re.I)
 BOUND = re.compile(
     r"\b(under|below|less than|at most|up to|no more than|not more than)\s*(?:₹|rs\.?\s*|inr\s*)?([\d][\d,]*(?:\.\d+)?|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|crore|and)(?:[ -]+(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|crore|and))*)(?!\w)",
     re.I,
@@ -422,14 +423,9 @@ def validate_interpretation(
     if ordinal is not None and identifier is not None:
         raise InterpretationError("Conflicting result references")
     objective = raw["objective"]
-    if (
-        re.search(r"\b(?:cheapest|lowest price|least expensive)\b", normalized)
-        and objective != "cheapest"
-    ):
+    if CHEAPEST.search(normalized) and objective != "cheapest":
         raise InterpretationError("Cheapest objective was dropped")
-    if objective == "cheapest" and not re.search(
-        r"\b(?:cheapest|lowest price|least expensive)\b", normalized
-    ):
+    if objective == "cheapest" and not CHEAPEST.search(normalized):
         raise InterpretationError("Cheapest objective has no request evidence")
     query = raw["query"]
     if query is not None:
@@ -527,13 +523,7 @@ def extraction_schema(transcript: str, vocabulary: dict[str, dict[str, str]]) ->
             schema["properties"][field] = {"type": "null"}
     schema["properties"]["objective"] = {
         "type": "string",
-        "enum": [
-            "cheapest"
-            if re.search(
-                r"\b(?:cheapest|lowest price|least expensive)\b", transcript, re.I
-            )
-            else "best_match"
-        ],
+        "enum": ["cheapest" if CHEAPEST.search(transcript) else "best_match"],
     }
     bounds = list(BOUND.finditer(transcript))
     if len(bounds) == 1:

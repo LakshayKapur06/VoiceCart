@@ -1,4 +1,4 @@
-param([ValidateSet('structured', 'local', 'hybrid')][string]$Profile = 'local')
+param([ValidateSet('structured', 'local', 'groq', 'hybrid')][string]$Profile = 'local')
 $ErrorActionPreference = 'Stop'
 $repoPath = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoPath
@@ -25,6 +25,10 @@ if ($Profile -eq 'hybrid') {
         if (-not (Test-Path -LiteralPath (Join-Path '.secrets' $name))) { throw "Create ignored .secrets/$name privately first" }
     }
     $composeArguments += @('-f', 'compose.hybrid.yaml')
+}
+if ($Profile -eq 'groq') {
+    if (-not (Test-Path -LiteralPath '.secrets/groq_key')) { throw 'Create ignored .secrets/groq_key privately first' }
+    $composeArguments += @('-f', 'compose.groq.yaml')
 }
 # No daemon/volume replacement or catalogue seeding happens here.
 $ErrorActionPreference = 'Continue'

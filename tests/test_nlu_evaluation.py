@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from scripts.nlu_evaluation import evaluate, summarize
 from tests.test_nlu import VOCAB, extraction
+from voicecart.cloud import ProviderOutputError
 from voicecart.local_http import LocalServiceError
 from voicecart.nlu import Intent, InterpretationError, validate_interpretation
 
@@ -19,6 +20,11 @@ class EvaluationIntegrityTests(unittest.TestCase):
         }
         for failure, correct, outcome in [
             (InterpretationError("ambiguous"), True, "semantic_rejection"),
+            (
+                ProviderOutputError("invalid provider output"),
+                False,
+                "provider_output_error",
+            ),
             (LocalServiceError("offline"), False, "service_error"),
             (TimeoutError(), False, "service_error"),
             (RuntimeError("defect"), False, "unexpected_error:RuntimeError"),

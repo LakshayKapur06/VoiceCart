@@ -61,7 +61,7 @@ Checked 17 November 2026 against official pages:
 
 Groq's published free limits for this model are 30 RPM, 1,000 RPD, 8,000 TPM and
 200,000 TPD; the account dashboard is authoritative. The adapter reserves UTF-8
-request bytes plus 768 output units, capped at 200,000 units and 120 requests per
+request bytes plus 1024 output units, capped at 200,000 units and 120 requests per
 day. This intentionally overestimates tokens and can stop after only tens of
 turns. It does not promise 120 successful turns or enforce a token-per-minute
 window. Pace rehearsals, keep prompts short, and respect provider 429s.

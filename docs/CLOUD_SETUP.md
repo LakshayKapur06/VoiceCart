@@ -4,6 +4,25 @@ These steps target this Windows checkout with Docker Desktop's Linux engine.
 Local inference remains available. Saving a key does not establish that the
 cloud model is accurate enough; promotion follows the comparison below.
 
+## Groq first: Deepgram is optional
+
+If Deepgram signup is unavailable, use Groq for intent and keep Whisper/Piper
+speech local. Only `.secrets/groq_key` is required for this mode:
+
+```powershell
+.\scripts\start.ps1 -Profile groq
+```
+
+If Notepad saved `groq_key.txt`, rename that existing file without resaving it:
+
+```powershell
+Rename-Item -LiteralPath .secrets\groq_key.txt -NewName groq_key
+```
+
+Do not overwrite an existing extensionless key. A rename preserves the file's
+encoding and contents. The optional full `hybrid` mode below requires both keys;
+`groq` mode uses no Deepgram account and makes no cloud speech requests.
+
 ## 1. Create provider accounts and keys
 
 1. Open [Groq API keys](https://console.groq.com/keys), create a dedicated demo
@@ -141,3 +160,67 @@ database is replaced: they are not an account-wide spend ceiling. Preserve an
 experiment ledger and use provider-side balance/limits across restarts and other
 apps. The fixed small evaluation bank should fit a fresh allocation, but stop and
 report a cap/429 rather than silently resetting the budget to complete a run.
+
+## November 27 original Groq intent run
+
+The saved key accessed `openai/gpt-oss-20b`. The provider's edge refused the
+generic Python HTTP client identity, so cloud requests now identify VoiceCart.
+Groq also returned `json_validate_failed` on several generated responses. The
+adapter asks for clarification on that error and the evaluator counts it as a
+provider output failure. The regression verifies that the fallback model is
+never called for this error.
+
+Groq matched 22 of 32 frozen cases and 2 of 5 additional critical-slot cases.
+Across all 37 cases, the median response was 1.40 seconds including failed
+responses. Ten failed provider schema validation, and three rejected valid
+requests. No forbidden or incorrect add proposal was observed on those cases.
+An actual exact-variant request produced a verified receipt in 2.49 seconds in a
+disposable fixture database. Replaying its request ID kept quantity at one and
+used the same single Groq reservation. The cheapest-under-budget smoke returned
+clarification and left its cart empty.
+
+The fresh local Qwen run stopped after five 120-second timeouts while loading
+the pinned model. The previous 26/32 local result used the same frozen case bank
+on a different host and earlier code. Neither result establishes fresh local
+parity or a speedup ratio. Keep Groq an experimental option until a fresh
+baseline and improved critical-slot results justify promotion. The measured
+seconds cover text intent or fixture receipt handling. Physical speech was
+outside this test. Sanitized per-case records and both cart observations are in
+the ignored `.local/groq-acceptance/` directory.
+
+## November 27 follow-up after schema and storage fixes
+
+Groq now returns a compact, flat strict schema. VoiceCart derives literal price
+bounds and catalogue attributes from the request and checks the result with the
+shared validator before any cart decision. The GPT-OSS configuration uses low
+reasoning effort. The frozen bank was left unchanged and prompt development used
+separate cases.
+
+| Intent result | Original Groq | Revised Groq | Local Qwen on Docker volume |
+|---|---:|---:|---:|
+| Exact expectations on 32 frozen cases | 22 | 25 | 25 |
+| Exact expectations on 5 extra critical-slot cases | 2 | 5 | 3 |
+| Provider schema failures across the 37 cases | 10 | 0 | 0 |
+| Service timeouts across the 37 cases | 0 | 0 | 1 |
+| Frozen slot micro-F1 | — | 0.754 | 0.868 |
+| Median after first request, completed intent responses | — | 0.65 s | 23.98 s |
+
+Across all 37 Groq attempts, the median fell from 1.40 to 0.65 seconds. The
+revised run used 20,362 provider-reported tokens. It returned clarification for
+seven valid requests, including cheapest-and-add and a bare ordinal add. No
+forbidden or wrong add proposal occurred in either revised run.
+
+In the disposable SQL smoke, an exact variant returned a verified receipt in
+0.97 seconds. Replay returned the same receipt, kept quantity at one, and used
+the original single Groq reservation. The cheapest-under-budget add returned
+clarification and left its cart empty. Groq remains an opt-in demo option. Use
+the verified exact-variant flow or the structured controls for that recording.
+Frozen slot accuracy and the compound request still miss the replacement gate.
+
+Moving the verified model weights from the Windows bind mount to a Docker Linux
+volume resolved the tensor-loading stall. The first local case took 103.77
+seconds, including 22.11 seconds of model loading. A warm check on the standard
+Ollama port returned the expected intent in 40.86 seconds. Use the preload
+command in [Docker setup](DOCKER_SETUP.md) before rehearsal. CPU generation can
+still hit the request deadline. These timings cover text intent and fixture
+receipt handling. Windows browser microphone and playback timing remain separate.

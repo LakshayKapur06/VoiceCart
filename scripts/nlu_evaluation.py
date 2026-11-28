@@ -11,6 +11,7 @@ if __package__:
     from scripts.evidence import identity, run_directory, write_new
 else:
     from evidence import identity, run_directory, write_new
+from voicecart.cloud import ProviderOutputError
 from voicecart.local_http import LocalJSONClient, LocalServiceError
 from voicecart.nlu import PROMPT_VERSION, InterpretationError, OllamaInterpreter
 from voicecart.telemetry import measurements
@@ -54,6 +55,8 @@ def evaluate(case, interpreter):
             intent = interpreter.interpret(case["text"], VOCAB)
             observed = flatten(intent)
             outcome = "accepted"
+        except ProviderOutputError:
+            observed, outcome = {}, "provider_output_error"
         except InterpretationError:
             observed, outcome = {}, "semantic_rejection"
         except (LocalServiceError, TimeoutError, OSError):
@@ -129,6 +132,9 @@ def summarize(rows):
         "accepted": accepted,
         "semantic_rejections": rejecting,
         "service_errors": sum(r["outcome"] == "service_error" for r in rows),
+        "provider_output_errors": sum(
+            r["outcome"] == "provider_output_error" for r in rows
+        ),
         "unexpected_errors": sum(
             r["outcome"].startswith("unexpected_error") for r in rows
         ),
