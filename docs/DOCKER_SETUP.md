@@ -5,7 +5,8 @@ containers, one backend process and PostgreSQL/pgvector. `compose.yaml` pins the
 database and Python base images. The optional voice build installs the pinned
 speech runtimes. `compose.local.yaml` mounts verified speech models read-only and
 configures the recorded Qwen/MiniLM identities. Ollama runs in a separate dedicated
-container provisioned by `scripts/provision-ollama.ps1` with ignored host storage.
+container provisioned by `scripts/provision-ollama.ps1`. Its weights are stored
+in the `voicecart-ollama-models` Docker Linux volume.
 
 Use the README's commands from the repository root. `scripts/start.ps1` creates
 fresh private secrets only when `.secrets` does not exist; it refuses to silently
@@ -39,10 +40,18 @@ Do not use `down -v`, volume pruning or database resets as troubleshooting steps
 Migrations are forward, numbered and checksum checked; back up before upgrading.
 Pin a release and test restoring that backup before changing a real deployment.
 
-Application state: normal database volume `voicecart_postgres_data`; local model
-store `.local/ollama`; speech files `.local/models`; secrets `.secrets`. Never put
+Application state: normal database volume `voicecart_postgres_data`, local model
+volume `voicecart-ollama-models`, speech files `.local/models`, and secrets `.secrets`. Never put
 these into Git/build context. The image copies only package/manifests. The backend
 runs as UID 10001 with a read-only root filesystem and temporary `/tmp`.
+
+An older installation that reads `.local/ollama` through a Windows bind mount
+can stall while loading Qwen. Migrate the existing assets and preload the model
+for a demo with `./scripts/provision-ollama.ps1 -MigrateWindowsStore -WarmIntent`.
+The migration keeps the original files and stopped backup container. For an
+already migrated system, run `./scripts/provision-ollama.ps1 -WarmIntent`
+shortly before rehearsing. This separates initial model loading from the first
+shopper turn. CPU prompt processing and generation can still be slow.
 
 Verification owns separate randomly named containers with no persistent volume.
 Its marker/cluster/port checks reject arbitrary databases. Restore tests create
