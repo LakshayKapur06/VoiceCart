@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -392,6 +393,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if dispatch(self):
             return None
+        # Demo media ships with the app. A flat, bounded filename keeps this
+        # route inside the packaged asset directory.
+        if self.command == "GET" and path.startswith("/media/"):
+            from importlib import resources
+
+            filename = path.removeprefix("/media/")
+            if re.fullmatch(r"[a-z0-9-]{1,64}\.webp", filename):
+                asset = resources.files("voicecart").joinpath("web", "media", filename)
+                if asset.is_file():
+                    return self.reply(
+                        200, asset.read_bytes(), content_type="image/webp"
+                    )
         if self.command == "GET" and path in (
             "/",
             "/admin",
