@@ -43,13 +43,15 @@ with service tests skipped does not pass the full gate.
 
 ## 2. Rehearse real voice and cart behavior
 
-Start the [disposable Groq fixture demo](CLOUD_SETUP.md#4-optional-disposable-catalogue-for-the-video)
-on `127.0.0.1:8089`. Use Groq for intent and the pinned local Whisper/Piper
-speech models. For a second run, stop the demo with Ctrl+C, set
-`$env:VOICECART_PROFILE = 'core-local'`, then start the same fixture command again.
-That run uses local Qwen with the same catalogue and speech models. Reopening the
-demo starts a fresh disposable database. Keep the normal merchant stack out of
-fault testing.
+Rehearse the [main demonstration](DEMO_RUNBOOK.md) on `127.0.0.1:8093` with
+the [Groq intent profile](CLOUD_SETUP.md#4-run-the-live-demo-with-groq-and-local-speech)
+and pinned local Whisper/Piper speech. Use the lamps and numbered-add phrases
+from the runbook. Then run the controlled nine-product cases below with
+`python -m scripts.demo --fixtures` on `127.0.0.1:8089`. For a paired local-intent
+run, stop the chosen demo with Ctrl+C, set `$env:VOICECART_PROFILE = 'core-local'`,
+and launch it again. Qwen then uses the same catalogue and speech models.
+Each launch starts a fresh disposable database. Keep the normal merchant stack
+out of fault testing.
 
 | Test in the browser | Pass condition |
 |---|---|

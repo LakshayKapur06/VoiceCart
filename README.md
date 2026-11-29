@@ -12,38 +12,42 @@ Optional Groq intent and Deepgram speech can be selected independently with loca
 fallback. No checkout, payments, stock reservation or live external merchant
 integration is claimed. Historical catalogue data never becomes current inventory.
 
-## Run on Windows with Docker Desktop
+## Run the main demo on Windows
 
-Install Python 3.11+ and Node for development; start Docker Desktop's Linux engine.
-From this checkout, create a dedicated Python environment if one is not present:
+Start Docker Desktop's Linux engine and run these commands from the checkout.
+Python 3.11+ is required. The model and catalogue preparation commands can be skipped
+once the pinned assets and expanded catalogue are already on disk.
 
 ```powershell
 python -m venv .local/audit-venv
-.\.local\audit-venv\Scripts\python.exe -m pip install -e '.[voice]'
+.\.local\audit-venv\Scripts\python.exe -m pip install -e '.[voice]' Pillow
 .\.local\audit-venv\Scripts\python.exe scripts/provision_local.py
 .\scripts\provision-ollama.ps1
-.\scripts\start.ps1 -Profile local
+.\.local\audit-venv\Scripts\python.exe -m scripts.prepare_storefront
+.\.local\audit-venv\Scripts\python.exe -m scripts.demo
 ```
 
+Open **http://127.0.0.1:8093**. The primary demo searches 2,000 image-backed
+products across seven departments. Prices and stock are simulated and verified
+by the demo's cart database. The catalogue, image files and cached embeddings
+are built locally under `.local/expanded-storefront`.
+
+For the nine-product fallback, run `python -m scripts.demo --fixtures` using
+the same environment and open **http://127.0.0.1:8089**. Each preset gets its
+own database and session cookie. See the [live demo runbook](docs/DEMO_RUNBOOK.md)
+for the presentation sequence.
+
+## Run the merchant reference stack
+
+Use `.\scripts\start.ps1 -Profile local` after provisioning the local models.
 Open http://localhost:8080. Startup creates no products. Import an owner-authorized
 catalogue through Admin or the CLI. The private administrator token is in
 `.secrets/admin_token`; open it locally, never paste it into an issue or chat.
 Run provisioning/startup from the same Windows account so its private ACLs match.
 `-Profile structured` runs without model configuration. `-Profile hybrid` layers
 optional cloud services after privately creating the provider key files.
-Follow [cloud setup and replacement testing](docs/CLOUD_SETUP.md) before enabling
-and evaluating those services.
-
-For an explicit **fabricated catalogue with real models** in a disposable database:
-
-```powershell
-.\.local\audit-venv\Scripts\python.exe -m scripts.demo --fixtures
-```
-
-Open http://127.0.0.1:8089. This separate demo is labelled as a test catalogue and
-does not populate the normal database. Ctrl+C removes its disposable service.
-See [the demo runbook](docs/DEMO_RUNBOOK.md) for recording and cloud setup, and
-[Docker setup](docs/DOCKER_SETUP.md) for upgrades, shutdown and troubleshooting.
+See [cloud setup](docs/CLOUD_SETUP.md) for provider selection and replacement
+testing and [Docker setup](docs/DOCKER_SETUP.md) for service operations.
 
 ## Integrate with an existing merchant
 

@@ -1,4 +1,8 @@
-# Historical demonstration catalogue
+# Historical Appliances search reference
+
+The [primary live demo](DEMO_RUNBOOK.md) uses Amazon Berkeley Objects with
+simulated offers. This document describes the separate read-only Appliances
+import used for historical search verification.
 
 The continuation explicitly selects [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) product metadata. Official [field definitions](https://amazon-reviews-2023.github.io/#data-fields) identify prices as US dollars at crawl time and parent_asin as the parent metadata identity, not a verified purchasable variant. This is neither live Amazon inventory nor an Amazon merchant/cart integration.
 

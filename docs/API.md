@@ -21,7 +21,7 @@ POST sessions creates or resumes an unexpired customer capability. Other routes 
 |---|---|
 | POST sessions | `{}` → session_id, merchant, currency; sets customer cookie on new session |
 | POST turns | `{}` → turn_id; register before an async final instruction. Existing unresolved prepared operation blocks a new turn. |
-| POST search | query (0–1000 chars), optional turn_id, brand/category/colour/size, currency, minimum_minor/under_minor (integer/string), inclusive (upper-bound boolean), in_stock (boolean), sort (relevance, price-asc, price-desc, name), offset≥0, limit1–100 → items,total,revision,coverage,known-price role and scope. Filters apply before pagination. Text price instructions must match explicit controls. |
+| POST search | query (0–1000 chars), optional turn_id, brand/category/department/colour/size, currency, minimum_minor/under_minor (integer/string), inclusive (upper-bound boolean), in_stock (boolean), sort (relevance, price-asc, price-desc, name, featured), offset≥0, limit1–100 → items,total,revision,coverage,known-price role and scope. Filters apply before pagination. Text price instructions must match explicit controls. The local adapter reads department and featured order from catalogue metadata. |
 | POST query | text (1–4000 chars), required registered turn_id → actual application Response including code/text/listing/operation_id/receipt where available. Cancelled/superseded finals cannot restart execution. |
 | POST ack | list_id,turn_id → acknowledged; user explicitly confirms the complete current list before ordinal references |
 | POST cancel | `{}` → stopped status; already committed writes remain committed and need receipt verification |

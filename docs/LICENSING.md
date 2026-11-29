@@ -1,6 +1,11 @@
 # Artifact provenance and licensing register
 
-Inspected 2026-11-02. This records exact installed declarations/provenance and unresolved distribution decisions, not a legal clearance or invented license. No model weights, voice binaries, raw Amazon records, images or recordings are packaged in Git/container images. The project owner has not selected a project LICENSE; do not invent MIT or commercial permission for the project.
+This register records artifact provenance and distribution decisions. The original
+dependency inspection was on 2 November 2026. The repository includes the compact
+demo's generated photographs. Selected Amazon Berkeley Objects files are prepared
+locally for the expanded demo. Model weights, voice binaries, raw historical
+catalogue records and recordings are stored outside the published checkout. The
+project owner has not selected a project licence.
 
 | Artifact | Verified identity / declared terms | Distribution decision |
 |---|---|---|
@@ -11,7 +16,8 @@ Inspected 2026-11-02. This records exact installed declarations/provenance and u
 | LJ Speech medium voice | Exact voice/config hashes and pinned source revision in README; [pinned model card](https://huggingface.co/rhasspy/piper-voices/blob/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/en/en_US/ljspeech/medium/MODEL_CARD) declares LJ dataset public domain, en_US 22050 Hz | Dataset declaration is not blanket runtime/dependency redistribution clearance. Exact card source/hash recorded; no voice binaries shipped. |
 | Hindi Pratham / other voices | Not selected, tested or distributed in this continuation; earlier Pratham dataset terms appeared noncommercial | No commercial/Hindi acceptance inferred; verify exact prospective artifact/terms first. |
 | Amazon Reviews 2023 metadata | Official repository revision 2b6d039ed471f2ba5fd2acb718bf33b0a7e5598e, Appliances bounded extract, per-record source/hash retained; [official source](https://amazon-reviews-2023.github.io/) | No explicit dataset-wide redistribution license found in official site/card. Private requested research extract only; redistribution/commercial clearance remains blocked on owner verification. Attribute Hou et al., 2024, arXiv:2403.03952. |
-| Product images/source media | External source URLs only; no local redistribution; public responses omit raw source video/user fields | Image loading is opt-in, no-referrer and host-restricted. Separate source rights apply. |
+| Amazon Berkeley Objects | [Dataset registry](https://registry.opendata.aws/amazon-berkeley-objects/) and [attribution and source documentation](https://amazon-berkeley-objects.s3.amazonaws.com/index.html#attribution) declare CC BY 4.0 for the released assets. | The primary demo selects listings and locally generates resized WebP photos. The storefront credits Amazon.com and the dataset contributors, links to CC BY 4.0, and discloses the modifications. Offer prices and stock are simulated by VoiceCart. |
+| Historical Amazon Reviews image URLs | The browser can load original image URLs with no referrer and a host restriction | Historical source images are opt-in. This disclosure applies to the historical catalogue. |
 | psycopg | Installed 3.3.6 declares LGPL-3.0-only; binary/libpq dependencies have their own notices | Preserve required notices and review actual binary distribution, not just Python wrapper license. |
 | sounddevice / ONNX Runtime | Installed 0.5.6 MIT / 1.31.1 MIT declarations | PortAudio/native/voice transitive dependencies need their own inventory when shipped. |
 | Browser verification tools | Playwright 1.64.1 Apache-2.0; axe-core/@axe-core/playwright 4.14.0 MPL-2.0; TypeScript 7.0.2 declaration in installed package | Development-only tools; not customer runtime dependencies or conformance certification. |

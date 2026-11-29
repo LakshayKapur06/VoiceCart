@@ -1,18 +1,25 @@
 # Sprint implementation and verification status
 
-**27 November pre-push update:** fresh source and clean-wheel runs each passed
-240 methods with zero skips; 11 browser and five SDK tests passed. Provider
-selection/error-contract/Windows-key regressions and build-context exclusions
-were corrected. See [the review and current evidence](PREPUSH_REVIEW_20261127.md).
-The November 17 results below remain historical measurements. Cloud keys and
-paired real-provider replacement testing are still pending. The accumulated
-implementation is being published in coherent commits under the owner's Git
-identity; no old author history is rewritten.
+The primary local demo is [the expanded storefront](DEMO_RUNBOOK.md), with
+2,000 image-backed listings, simulated INR offers and a separate nine-product
+fallback. The expanded manual browse and assistant paths were verified against
+the same catalogue revision, including assistant results drawn from the end of
+the import. A browser rehearsal used synthetic capture with real Whisper,
+Groq intent and Piper to review a transcript, confirm a list, add by number and
+hear the cart. Physical microphones, speakers, NVDA and representative-user
+acceptance remain separate checks.
 
-Verified 17 November 2026 on Windows 11, Python 3.13.11, Docker Desktop Linux
-engine 29.8.2 and installed Chrome. Git remains `main` at requested baseline
-`2815758c87939c5a93565842df7a8f38ac9a75af`; current changes are uncommitted.
-No push, external deployment, paid/cloud inference or production-data testing ran.
+The engineering baseline passed 252 Python tests against source and an
+installed wheel, 17 browser tests and five SDK tests. See [GitHub Actions](https://github.com/LakshayKapur06/VoiceCart/actions)
+for branch verification. Historical provider/security fixes and their regression
+evidence remain in the [27 November verification](evidence/20261127_prepush/RUN.json)
+and [browser evidence](evidence/20261127_browser/RUN.json).
+
+## Historical baseline
+
+The November 17 check ran on Windows 11, Python 3.13.11, Docker Desktop Linux
+engine 29.8.2 and installed Chrome. The results below describe that dated
+baseline and its original fixture and provider configuration.
 
 ## Executed evidence
 
@@ -58,7 +65,7 @@ error was corrected. None of these failures was rewritten into a pass.
 | S22 | Quantity/fingerprint/request recovery, Windows fixture/ACL support, metadata/UI safety and truthful evidence counts | Covered boundaries passed; not universal language safety |
 | S23 | Shared composition and independent stage contracts, durable request/response/repeat, capabilities | Trusted implementations must meet semantic contracts |
 | S24 | Optional Groq/Deepgram, fixed HTTPS/key files, persistent caps, admission/deadline/fallback | Actual cloud quality/latency/credit balance not tested; no provider keys |
-| S25 | Recording-oriented responsive UI, profile/privacy disclosure, stale delivery/audio cleanup, interview materials | Physical devices, NVDA, representative users and final video recording |
+| S25 | Responsive storefront, profile/privacy disclosure, stale delivery/audio cleanup, interview materials | Physical devices, NVDA and representative users |
 | S26 | Source/catalogue/cart/provider injection, narrow integration key, bounded SDK, targeted exact/cart reads | No named external merchant adapter connected; English/INR NLU and full broad-scan limits remain |
 | S27 | Actual local Docker/model operation, CI workflow, SQL/restore/package/security and bounded load evidence | Public TLS/operations, remote CI execution, target-size/replica fairness/coordination remain |
 | S28 | Consolidated audit/performance, codebase/test maps, demo runbook, policy facts, preserved doc archive and ignored interview pack | Owner/source/media/runtime distribution rights, policy/entity/market decisions and independent/human signoff |

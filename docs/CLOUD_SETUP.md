@@ -106,29 +106,30 @@ local fallback within the remaining request deadline; a semantic rejection does
 not try another model until one accepts it. The local 4B model is slow on this
 host, so fallback may time out or require text/structured controls instead.
 
-## 4. Optional disposable catalogue for the video
+## 4. Run the live demo with Groq and local speech
 
-The labelled fixture demo uses a disposable database. For Groq intent with
-local Whisper and Piper, start the verified Ollama service and run these commands
-from the repository root. Stop an existing fixture process with Ctrl+C before
-restarting it.
+Prepare the expanded catalogue once using the [demo runbook](DEMO_RUNBOOK.md).
+For Groq intent with local Whisper and Piper, start the verified Ollama service
+and run these commands from the repository root. Stop that demo process with
+Ctrl+C if restarting it on the same port.
 
 ```powershell
 $env:VOICECART_PROFILE = 'demo-hybrid'
 $env:VOICECART_GROQ_KEY_FILE = (Resolve-Path .secrets\groq_key).Path
 $env:VOICECART_CLOUD_STT = '0'
 $env:VOICECART_CLOUD_TTS = '0'
-.\.local\audit-venv\Scripts\python.exe -m scripts.demo --fixtures
+.\.local\audit-venv\Scripts\python.exe -m scripts.demo
 ```
 
-Open **http://127.0.0.1:8089**. These products are fabricated test facts, while
-inference and SQL effects are real. Never present them as live merchant inventory.
+Open **http://127.0.0.1:8093** for the expanded catalogue with simulated prices
+and stock. Add `--fixtures` to use the compact fallback on port 8089.
 For a separate Deepgram experiment, set `VOICECART_DEEPGRAM_KEY_FILE` to the
 resolved path of `.secrets\deepgram_key`. Set `VOICECART_CLOUD_STT` or
 `VOICECART_CLOUD_TTS` to `1` for the stage you want to compare. These variables
 apply to this foreground Python process. The normal `hybrid` launcher activates
-both cloud speech stages. The Groq-only page says that reviewed assistant
-requests go to Groq and speech processing stays local.
+both cloud speech stages. In the Groq-only demo, general assistant requests
+use Groq for intent, confirmed numbered adds use the current list directly,
+and the speech stages run locally.
 
 ## 5. Comparison and promotion gate
 
