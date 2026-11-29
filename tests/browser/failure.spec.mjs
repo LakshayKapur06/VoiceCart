@@ -1,7 +1,15 @@
 import {test,expect} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+async function enableScriptedSpeech(page){
+ await page.route('**/capabilities',async route=>{
+  const response=await route.fetch();
+  await route.fulfill({response,json:{...await response.json(),speech_input:true}});
+ });
+}
+
 async function scriptedCapture(page){
+ await enableScriptedSpeech(page);
  await page.addInitScript(()=>{
   navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[{stop(){}}]});
   window.AudioContext=class {
@@ -14,10 +22,14 @@ async function scriptedCapture(page){
 }
 
 test('permission denial retains text recovery and focus returns from details',async({page})=>{
+ await enableScriptedSpeech(page);
  await page.addInitScript(()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('Scripted denied','NotAllowedError');};});
  await page.goto('/');await expect(page.getByRole('status')).toContainText('Found');
+ await page.getByRole('button',{name:'Use VoiceCart'}).click();
  await page.getByRole('button',{name:'Start voice input',exact:true}).click();
- await expect(page.getByRole('alert')).toContainText('Use text input');
+ await expect(page.locator('#record-state')).toContainText('Use text input');
+ await expect(page.getByLabel('Type a request')).toBeFocused();
+ await page.getByRole('button',{name:'Close VoiceCart'}).click();
  await page.getByLabel('Product, category or purpose').fill('backpack');await page.getByRole('button',{name:'Find products'}).click();
  const opener=page.locator('.card').first().getByRole('button',{name:'Product details'});
  await opener.click();await page.keyboard.press('Escape');await expect(opener).toBeFocused();
@@ -27,16 +39,44 @@ test('permission denial retains text recovery and focus returns from details',as
 
 test('corrected transcript is the submitted text and speech failure preserves results',async({page})=>{
  await scriptedCapture(page);
+ await page.addInitScript(()=>{
+  window.playbackStarts=0;
+  HTMLMediaElement.prototype.play=async ()=>{window.playbackStarts++;};
+ });
+ const drafts=[];
+ let submitted=0;
+ page.on('request',request=>{if(request.url().endsWith('/query')) submitted++;});
+ await page.route('**/transcript/speak',route=>{
+  drafts.push(route.request().postDataJSON().text);
+  return route.fulfill({body:Buffer.from('scripted media'),contentType:'audio/wav'});
+ });
  await page.route('**/transcribe',route=>route.fulfill({json:{text:'WRONG TEST WORDS',requires_review:true,cart_mutated:false}}));
  await page.goto('/');await expect(page.getByRole('status')).toContainText('Found');
+ await page.getByRole('button',{name:'Use VoiceCart'}).click();
  await page.getByRole('button',{name:'Start voice input',exact:true}).click();await expect(page.getByRole('button',{name:'End voice input'})).toBeVisible();await page.waitForTimeout(150);await page.getByRole('button',{name:'End voice input'}).click();
- await page.getByLabel('Correct the words before submitting').fill('blue shirt');
- const request=page.waitForRequest(r=>r.url().endsWith('/search')&&r.method()==='POST');
- await page.getByRole('button',{name:'Use this search'}).click();
- expect((await request).postDataJSON().query).toBe('blue shirt');await expect(page.locator('#review')).toBeHidden();
+ const transcript=page.getByLabel('Correct the words before submitting');
+ await expect(transcript).toBeFocused();
+ await expect.poll(()=>page.evaluate(()=>window.playbackStarts)).toBe(1);
+ expect(drafts).toEqual(['WRONG TEST WORDS']);
+ expect(submitted).toBe(0);
+ await transcript.fill('blue shirt');
+ await page.getByRole('button',{name:'Read transcript aloud'}).click();
+ await expect.poll(()=>page.evaluate(()=>window.playbackStarts)).toBe(2);
+ expect(drafts).toEqual(['WRONG TEST WORDS','blue shirt']);
+ expect(submitted).toBe(0);
+ const request=page.waitForRequest(r=>r.url().endsWith('/query')&&r.method()==='POST');
+ await page.getByRole('button',{name:'Submit transcript'}).click();
+ expect((await request).postDataJSON().text).toBe('blue shirt');await expect(page.locator('#review')).toBeHidden();
+ await expect(page.locator('#assistant-status')).toContainText('Please clarify');
+ await expect(page.locator('#pending')).toBeHidden();
  await expect(page.locator('#cart-count')).toHaveText('0');
  await page.route('**/speak',route=>route.fulfill({status:503,json:{error:'TEST speaker synthesis unavailable; use text.'}}));
- await page.getByLabel('Speak responses').check();await page.getByRole('button',{name:'Find products'}).click();
+ await page.getByLabel('Speak responses').check();
+ await page.getByRole('button',{name:'Close VoiceCart'}).click();
+ await page.getByLabel('Product, category or purpose').fill('backpack');
+ const search = page.waitForResponse(response => response.url().endsWith('/search') && response.ok());
+ await page.getByRole('button',{name:'Find products'}).click();
+ await search;
  await expect(page.getByRole('alert')).toContainText('use text');await expect(page.getByRole('status')).toContainText('Found');
 });
 
@@ -46,6 +86,118 @@ test('expired capability and unavailable interpreter show recovery without cart 
  await page.getByRole('button',{name:'Find products'}).click();await expect(page.getByRole('alert')).toContainText('session expired');
  await page.unroute('**/turns');
  await page.route('**/query',route=>route.fulfill({status:503,json:{error:'TEST inference timeout; use structured controls.'}}));
- await page.getByLabel(/Shopping assistant/).check();await page.getByLabel('Product, category or purpose').fill('add backpack');await page.getByRole('button',{name:'Find products'}).click();
- await expect(page.getByRole('alert')).toContainText('inference timeout');await expect(page.locator('#cart-count')).toHaveText('0');
+ await page.getByRole('button',{name:'Use VoiceCart'}).click();await page.getByLabel('Type a request').fill('add backpack');await page.getByRole('button',{name:'Send request'}).click();
+ await expect(page.locator('#assistant-status')).toContainText('inference timeout');await expect(page.locator('#cart-count')).toHaveText('0');
+});
+
+test('keyboard-only voice search, list review, explicit add and verified cart playback', async ({page}) => {
+ await scriptedCapture(page);
+ await page.addInitScript(() => {
+  window.playbackStarts = 0;
+  HTMLMediaElement.prototype.play = async () => { window.playbackStarts++; };
+ });
+ await page.route('**/transcribe', route => route.fulfill({json:{text:'find backpack',requires_review:true,cart_mutated:false}}));
+ const played = [];
+ const wav = Buffer.alloc(44 + 32000);
+ wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+ wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+ wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+ wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+ wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+ await page.route('**/*/speak', route => {
+  played.push(new URL(route.request().url()).pathname);
+  return route.fulfill({body:wav,contentType:'audio/wav'});
+ });
+ await page.goto('/');
+ await expect(page.getByRole('status')).toContainText('Found');
+ await page.keyboard.press('Alt+v');
+ const voice = page.getByRole('dialog',{name:'Ask VoiceCart'});
+ await expect(voice.getByRole('button',{name:'Start voice input'})).toBeFocused();
+ await page.keyboard.press('Alt+h');
+ await expect(page.getByRole('dialog',{name:'Shopping help'})).toBeVisible();
+ await page.keyboard.press('Alt+h');
+ await expect(voice.getByRole('button',{name:'Start voice input'})).toBeFocused();
+ await page.keyboard.press('Alt+s');
+ await expect(voice.getByRole('button',{name:'End voice input'})).toBeVisible();
+ await page.waitForTimeout(120);
+ await page.keyboard.press('Alt+s');
+ const draft=voice.getByLabel('Correct the words before submitting');
+ await expect(draft).toBeFocused();
+ await expect.poll(() => page.evaluate(() => window.playbackStarts)).toBe(1);
+ await page.keyboard.press('Alt+r');
+ await expect.poll(() => page.evaluate(() => window.playbackStarts)).toBe(2);
+ await expect(page.locator('#cart-count')).toHaveText('0');
+ await page.keyboard.press('Control+Enter');
+ await expect(voice).toBeHidden();
+ await expect(page.getByRole('button',{name:'Confirm list'})).toBeEnabled();
+ await page.keyboard.press('Alt+r');
+ await expect.poll(() => page.evaluate(() => window.playbackStarts)).toBe(3);
+ await expect(page.getByRole('button',{name:'Confirm list'})).toBeEnabled();
+ const ack=page.waitForResponse(response=>response.url().endsWith('/ack'));
+ await page.keyboard.press('Alt+l');
+ expect(await (await ack).json()).toEqual({acknowledged:true});
+ await expect(page.locator('#list-review-status')).toContainText('List confirmed');
+ await page.keyboard.press('Alt+1');
+ await expect(page.locator('.card').first().getByRole('button',{name:'Add to local cart'})).toBeFocused();
+ await expect(page.locator('#cart-count')).toHaveText('0');
+ await page.keyboard.press('Enter');
+ await expect(page.locator('#cart-count')).toHaveText('1');
+ await page.keyboard.press('Alt+c');
+ const cart=page.getByRole('dialog',{name:'Your local cart'});
+ await expect(cart.getByRole('button',{name:'Read cart aloud'})).toBeFocused();
+ await page.keyboard.press('Alt+r');
+ await expect.poll(() => page.evaluate(() => window.playbackStarts)).toBe(4);
+ expect(played).toEqual(['/api/local/transcript/speak','/api/local/transcript/speak','/api/local/results/speak','/api/local/cart/speak']);
+ await expect(cart.getByRole('spinbutton')).toHaveValue('1');
+ await page.keyboard.press('Escape');
+ await expect(cart).toBeVisible();
+ await expect(cart.getByRole('button',{name:'Stop playback'})).toBeHidden();
+ await page.keyboard.press('Escape');
+ await expect(cart).toBeHidden();
+});
+
+test('reviewed voice commands add the first and second products from the confirmed order', async ({page}) => {
+ await scriptedCapture(page);
+ let transcript = '';
+ await page.route('**/transcribe', route => route.fulfill({json:{
+  text:transcript, requires_review:true, cart_mutated:false
+ }}));
+ await page.goto('/');
+ await expect(page.getByRole('status')).toContainText('Found');
+ const voice = page.getByRole('dialog',{name:'Ask VoiceCart'});
+ async function say(text) {
+  transcript = text;
+  await page.keyboard.press('Alt+s');
+  await expect(voice.getByRole('button',{name:'End voice input'})).toBeVisible();
+  await page.waitForTimeout(120);
+  await page.keyboard.press('Alt+s');
+  await expect(voice.getByLabel('Correct the words before submitting')).toHaveValue(text);
+  const reply = page.waitForResponse(response=>response.url().endsWith('/query'));
+  await page.keyboard.press('Control+Enter');
+  return (await reply).json();
+ }
+ const search = await say('find backpack');
+ await expect(voice).toBeHidden();
+ await page.keyboard.press('Alt+l');
+ await expect(page.locator('#list-review-status')).toContainText('List confirmed');
+ let releaseHistory, historyRequested;
+ const holdHistory = new Promise(resolve => {releaseHistory = resolve;});
+ const historyReached = new Promise(resolve => {historyRequested = resolve;});
+ await page.route('**/operations', async route => {
+  historyRequested();
+  await holdHistory;
+  await route.continue();
+ }, {times:1});
+ try {
+  const second = await say('Add the second product to the cart.');
+  expect(second.receipt?.variant_id).toBe(search.listing.offers[1].variant_id);
+  await historyReached;
+  await expect(page.locator('#cart-count')).toHaveText('1');
+  const first = await say('Add the first product to the cart.');
+  expect(first.receipt?.variant_id).toBe(search.listing.offers[0].variant_id);
+  await expect(page.locator('#cart-count')).toHaveText('2');
+  await expect(voice.getByRole('button',{name:'Stop and check request'})).toBeHidden();
+ } finally {
+  releaseHistory();
+ }
 });

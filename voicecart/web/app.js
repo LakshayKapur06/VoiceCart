@@ -6,6 +6,7 @@ const base = `/api/${tenant}/`;
 let sessionId, offset = 0,
     total = 0,
     lastItems = [],
+    catalogueCurrency = 'INR',
     pending = null,
     busy = false,
     aborter = null,
@@ -15,18 +16,51 @@ let sessionId, offset = 0,
     speechAbort = null,
     lastListing = null;
 const pendingKey = `voicecart-pending-${tenant}`;
+const unverifiedCodes = new Set(['outcome_unknown', 'outcome_pending', 'request_pending', 'busy', 'database_unavailable']);
+let mutationAbort = null;
+let checkingRequest = false;
+let openingMic = false;
+let readingTranscript = false;
+let lastSearch = null;
+let transcribing = false;
+let registeringAssistant = false;
+let openingCart = false;
+let storeReady = false;
+let resultReadback = '';
+let nextCartAudioOffset = null;
+let cartRefresh = 0;
+
+function assistantStatus(text, failed = false) {
+    const status = $('assistant-status');
+    status.hidden = !text;
+    status.dataset.error = String(failed);
+    status.textContent = text;
+}
 
 function announce(text) {
     $('status').textContent = text;
+    showCartStatus(text, false);
+    if ($('assistant-tools').open) assistantStatus(text);
 }
 
 function error(text) {
     $('error').hidden = false;
     $('error').textContent = text;
+    showCartStatus(text, true);
+    if ($('assistant-tools').open) assistantStatus(text, true);
+}
+
+function showCartStatus(text, failed) {
+    if (!$('cart').open) return;
+    const status = $('cart-status');
+    status.hidden = false;
+    status.dataset.error = String(failed);
+    status.textContent = text;
 }
 
 function clearError() {
     $('error').hidden = true;
+    assistantStatus('');
 }
 
 function money(amount, currency) {
@@ -63,68 +97,110 @@ async function api(resource, body, method, signal) {
 // Keep exactly one unresolved request. Network errors do not tell us whether a
 // write committed, so the original ID must survive both retries and page reload.
 function pendingView() {
-    $('pending').hidden = !pending;
+    const needsRecovery = Boolean(pending && !busy && !checkingRequest);
+    const needsQueryRecovery = needsRecovery && pending.resource === 'query';
+    $('pending').hidden = !needsRecovery;
+    $('stop-pending').hidden = !needsQueryRecovery;
+    $('assistant-recovery').hidden = !needsQueryRecovery;
     $('pending-id').textContent = pending?.body.operation_id || pending?.body.request_id || '';
     if (pending) sessionStorage.setItem(pendingKey, JSON.stringify({
         ...pending,
         sessionId
     }));
     else sessionStorage.removeItem(pendingKey);
-    document.querySelectorAll('[data-mutation]').forEach(button => button.disabled = Boolean(pending || busy) || button.dataset.eligible === 'false');
+    $('search-submit').disabled = !storeReady || busy || checkingRequest;
+    $('assistant-submit').disabled = !storeReady || Boolean(busy || pending || checkingRequest);
+    $('use-transcript').disabled = !storeReady || Boolean(busy || pending || checkingRequest);
+    document.querySelectorAll('[data-mutation]').forEach(button => button.disabled = Boolean(pending || busy || checkingRequest) || button.dataset.eligible === 'false');
 }
 async function mutate(resource, body) {
-    if (busy) return;
+    if (busy || checkingRequest) return;
     if (pending && (pending.resource !== resource || JSON.stringify(pending.body) !== JSON.stringify(body))) {
         error('Verify the original operation before another cart change.');
         return;
     }
     const epoch = deliveryEpoch;
     busy = true;
-    pending = {
-        resource,
-        body
-    };
+    const retrying = Boolean(pending);
+    pending = {resource, body};
+    const controller = resource === 'query' ? new AbortController() : null;
+    mutationAbort = controller;
     pendingView();
     clearError();
-    announce('Verifying the original request…');
+    announce(retrying ? 'Checking the original request…' : 'Processing your request…');
+    let result;
     try {
-        const result = await api(resource, body);
-        if (['outcome_unknown', 'outcome_pending', 'request_pending', 'busy', 'database_unavailable'].includes(result.code)) throw new Error(result.text || 'Outcome requires verification');
+        result = await api(resource, body, undefined, controller?.signal);
+        if (unverifiedCodes.has(result.code)) throw new Error(result.text || 'Outcome requires verification');
         pending = null;
-        pendingView();
-        if (resource === 'query' && epoch === deliveryEpoch) showAssistant(result);
-        if (epoch === deliveryEpoch) announce(result.text || 'Cart change committed and verified.');
-        try {
-            await refreshCart();
-        } catch (e) {
-            error('The request outcome is known, but the cart display could not refresh. ' + e.message);
-        }
     } catch (e) {
+        if (controller?.signal.aborted) return;
         if (e.outcome === 'rejected') {
             pending = null;
             error(e.message);
             return;
         }
-        error(`${e.message} Keep original request ${body.operation_id||body.request_id}. Use Retry same operation.`);
+        const recovery = resource === 'query' ? ' Retry the same operation, or choose Stop and check request.' : ' Use Retry same operation.';
+        error(`${e.message} Keep original request ${body.operation_id||body.request_id}.${recovery}`);
+        return;
     } finally {
+        if (mutationAbort === controller) mutationAbort = null;
         busy = false;
         pendingView();
+        if (pending?.resource === 'query' && !checkingRequest && activeDialog()?.id === 'assistant-tools') {
+            $('assistant-retry').focus();
+        }
     }
+    // A verified receipt is enough to accept another instruction. Refresh the
+    // cart UI independently so slow operation history cannot block the microphone.
+    if (epoch === deliveryEpoch) {
+        if (resource === 'query') showAssistant(result);
+        announce(requestMessage(result));
+    }
+    void refreshCart().catch(e => {
+        if (epoch === deliveryEpoch) error('The request outcome is known, but the cart display could not refresh. ' + e.message);
+    });
+    return result;
+}
+
+function requestMessage(result) {
+    if (result.text) return result.text;
+    if (result.code === 'cancelled') return 'The request was stopped. No new add was verified.';
+    return 'Cart change committed and verified.';
 }
 
 function clearListing() {
     lastListing = null;
+    resultReadback = '';
     lastItems = [];
     total = 0;
     offset = 0;
-    $('ack-list').hidden = true;
+    $('result-actions').hidden = true;
     $('cheapest').hidden = true;
     $('result-summary').textContent = '';
+    $('active-filters').hidden = true;
+    $('sort').disabled = false;
+}
+
+function resultsState(message, loading = false) {
+    $('results').replaceChildren(el('p', message, 'empty'));
+    $('results').setAttribute('aria-busy', String(loading));
+    $('pagination').hidden = true;
+}
+
+function beginResults(reset) {
+    const pageOffset = offset;
+    clearListing();
+    if (!reset) offset = pageOffset;
+    resultsState('Looking up products…', true);
 }
 
 function showDetails(item) {
     const root = $('detail-content');
-    root.replaceChildren(el('h2', item.name), el('p', `Brand: ${item.metadata.brand||'Unknown'}`), el('p', money(item.price_minor, item.currency)), el('p', item.historical ? 'Historical metadata; availability and stock unknown.' : 'Availability is shown only when verified.'));
+    $('details-heading').textContent = item.name;
+    root.replaceChildren(el('p', money(item.price_minor, item.currency), 'cart-line-price'), el('p', `Brand: ${item.metadata.brand||'Unknown'}`), el('p', availability(item)));
+    const image = productImage(item);
+    if (image) root.prepend(image);
     const dl = el('dl');
     for (const [key, value] of Object.entries(item.metadata.attributes || {})) {
         dl.append(el('dt', key), el('dd', String(value)));
@@ -133,31 +209,57 @@ function showDetails(item) {
     $('details').showModal();
 }
 
+function availability(item) {
+    if (item.historical) return 'Historical price · Stock unknown';
+    if (item.available === false) return 'Out of stock';
+    if (item.available === true && (item.stock_quantity > 0 || item.can_add)) return 'In stock';
+    return 'Stock unknown';
+}
+
+function productImage(item) {
+    const images = item.metadata.images;
+    if (!Array.isArray(images)) return null;
+    const source = images.flatMap(image => [image?.large, image?.hi_res, image?.thumb]).find(url =>
+        typeof url === 'string' && (/^\/media\/[a-z0-9-]{1,64}\.webp$/.test(url) ||
+            ($('images').checked && url.startsWith('https://m.media-amazon.com/'))));
+    if (!source) return null;
+    const image = el('img', undefined, 'product-photo');
+    // The adjacent heading already names the product. Keep that name once for screen readers.
+    image.alt = '';
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', () => image.remove(), { once: true });
+    image.src = source;
+    return image;
+}
+
 function renderProducts() {
     const root = $('results');
     root.replaceChildren();
-    for (const item of lastItems) {
+    for (const [index, item] of lastItems.entries()) {
         const card = el('article', undefined, 'card');
+        const image = productImage(item);
+        if (image) card.append(image);
         if (item.historical) card.append(el('span', 'Historical metadata', 'badge'));
         else if (item.price_freshness && item.price_freshness !== 'current') card.append(el('span', 'Unverified current offer', 'badge'));
-        if ($('images').checked) {
-            const image = (Array.isArray(item.metadata.images) ? item.metadata.images : []).find(x => x && typeof x.large === 'string' && x.large.startsWith('https://m.media-amazon.com/'));
-            if (image) {
-                const img = el('img');
-                img.src = image.large;
-                img.alt = item.name;
-                img.loading = 'lazy';
-                img.referrerPolicy = 'no-referrer';
-                card.append(img);
-            }
-        }
-        card.append(el('p', item.metadata.brand || 'Brand unknown', 'brand'), el('h3', item.name), el('p', money(item.price_minor, item.currency), 'price'), el('p', item.historical ? 'Price at crawl time • Stock unknown' : `Availability: ${item.available===true?'Known available':item.available===false?'Unavailable':'Unknown'}`, 'meta'), el('p', [item.colour, item.size].filter(Boolean).join(' / ') || 'Variant attributes not verified', 'meta'));
-        const details = el('button', 'Product details');
+        if (item.metadata.brand) card.append(el('p', item.metadata.brand, 'brand'));
+        const heading = el('h3', lastListing ? `${index + 1}. ${item.name}` : item.name);
+        const price = el('p', money(item.price_minor, item.currency), 'price');
+        heading.id = `product-${index + 1}-name`;
+        heading.tabIndex = -1;
+        price.id = `product-${index + 1}-price`;
+        card.append(heading, price, el('p', availability(item), 'meta'));
+        const attributes = [item.colour, item.size].filter(Boolean).join(' / ');
+        if (attributes) card.append(el('p', attributes, 'meta'));
+        const actions = el('div', undefined, 'actions');
+        const details = el('button', 'Product details', 'secondary');
         details.type = 'button';
         details.onclick = () => showDetails(item);
-        card.append(details);
         const add = el('button', item.can_add ? 'Add to local cart' : 'Current offer required');
         add.type = 'button';
+        add.setAttribute('aria-describedby', `${heading.id} ${price.id}`);
+        if (lastListing && index < 9) add.setAttribute('aria-keyshortcuts', `Alt+${index + 1}`);
         add.dataset.mutation = 'true';
         add.dataset.eligible = String(Boolean(item.can_add));
         add.disabled = !item.can_add || Boolean(pending || busy);
@@ -169,69 +271,121 @@ function renderProducts() {
             revision: item.revision,
             unit_price_minor: item.price_minor
         });
-        card.append(add);
+        actions.append(details, add);
+        card.append(actions);
         root.append(card);
     }
-    if (!lastItems.length) root.append(el('p', 'No matching imported records. Try a broader term or remove a filter; this is not proof of no real-world product.', 'empty'));
+    if (!lastItems.length) {
+        const empty = el('div', undefined, 'empty');
+        empty.append(el('h3', 'No matching imported records.'), el('p', 'Try a broader term or remove a filter. Results cover the imported catalogue.', 'meta'));
+        root.append(empty);
+    }
+    $('results').setAttribute('aria-busy', 'false');
+    $('pagination').hidden = total <= 24;
     $('previous').disabled = offset === 0;
     $('next').disabled = offset + 24 >= total;
     $('page-label').textContent = `${total?offset+1:0}–${Math.min(offset+24,total)} of ${total}`;
 }
 async function search(reset = true) {
-    if (pending || busy) {
+    if (!storeReady) return;
+    if (pending || busy || checkingRequest) {
         error("Resolve the pending operation with its original ID before a new search.");
         return;
     }
-    if ($("assistant-mode").checked) {
-        return assistantSearch();
-    }
     clearError();
-    lastListing = null;
-    $('ack-list').hidden = true;
-    if (reset) offset = 0;
-    announce('Searching the imported catalogue…');
     aborter?.abort();
+    stopSpeech();
+    const epoch = ++deliveryEpoch;
+    beginResults(reset);
     const controller = new AbortController();
     aborter = controller;
-    const epoch = ++deliveryEpoch;
+    $('stop').hidden = false;
+    announce('Searching the imported catalogue…');
     try {
+        const filters = reset ? searchFilters() : lastSearch;
         const registration = await api('turns', {}, undefined, controller.signal);
         if (epoch !== deliveryEpoch) return;
-        const raw = $('budget').value;
         const result = await api('search', {
+            ...filters.body,
             turn_id: registration.turn_id,
-            query: $('query').value,
-            currency: $('currency').value,
-            brand: $('brand').value,
-            under_minor: raw === '' ? null : priceLimit(raw),
-            inclusive: $('bound').value === 'lte',
             offset,
             limit: 24
         }, undefined, controller.signal);
         if (epoch !== deliveryEpoch) return;
+        lastSearch = filters;
         lastItems = result.items;
         total = result.total;
-        $('result-summary').textContent = `${total} matching records • ${result.coverage} catalogue coverage`;
-        $('cheapest').hidden = !result.cheapest;
-        if (result.cheapest) $('cheapest').textContent = `Lowest known matching ${result.cheapest.historical?'historical ':''}price: ${money(result.cheapest.price_minor,result.cheapest.currency)} — ${result.cheapest.name}. ${result.cheapest_scope}`;
+        $('active-filters').hidden = filters.labels.length === 0;
+        $('active-filters').textContent = filters.labels.join(' · ');
+        $('cheapest').hidden = !result.cheapest || !(filters.body.query || filters.body.under_minor);
+        if (!$('cheapest').hidden) $('cheapest').textContent = `Lowest known matching ${result.cheapest.historical?'historical ':''}price: ${money(result.cheapest.price_minor,result.cheapest.currency)} — ${result.cheapest.name}. ${result.cheapest_scope}`;
         renderProducts();
-        announce(result.message);
+        announce(`Found ${total} matching ${total === 1 ? 'product' : 'products'}.`);
         if ($('speak').checked) await speak();
     } catch (e) {
-        if (e.name !== 'AbortError' && epoch === deliveryEpoch) error(e.message);
+        if (e.name !== 'AbortError' && epoch === deliveryEpoch) {
+            if ($('results').getAttribute('aria-busy') === 'true') {
+                resultsState('Search unavailable. Check the message above and try again.');
+            }
+            error(e.message);
+        }
     } finally {
         if (aborter === controller) aborter = null;
+        if (epoch === deliveryEpoch) $('stop').hidden = true;
     }
 }
+
+function searchFilters() {
+    const body = {
+        query: $('query').value.trim(),
+        category: $('department').value,
+        currency: $('currency').value,
+        brand: $('brand').value.trim(),
+        inclusive: $('bound').value === 'lte'
+    };
+    const labels = [];
+    if (body.query) labels.push(`Search: ${body.query}`);
+    if (body.category) labels.push($('department').selectedOptions[0].textContent);
+    for (const [id, key, label] of [['price-min', 'minimum_minor', 'From'], ['budget', 'under_minor', body.inclusive ? 'At most' : 'Below']]) {
+        const value = $(id).value.trim();
+        if (!value) continue;
+        body[key] = priceLimit(value);
+        labels.push(`${label} ${money(body[key], body.currency)}`);
+    }
+    for (const id of ['colour', 'size']) {
+        const value = $(id).value.trim();
+        if (value) body[id] = value;
+    }
+    if (body.brand) labels.push(body.brand);
+    if (body.colour) labels.push(`Colour: ${body.colour}`);
+    if (body.size) labels.push(`Size: ${body.size}`);
+    if ($('in-stock').checked) {
+        body.in_stock = true;
+        labels.push('In stock only');
+    }
+    if ($('sort').value !== 'relevance') body.sort = $('sort').value;
+    if (body.currency !== catalogueCurrency) labels.push(body.currency);
+    return { body, labels };
+}
 async function refreshCart() {
+    const refresh = ++cartRefresh;
     const result = await api('cart');
+    if (refresh !== cartRefresh) return;
+    nextCartAudioOffset = null;
+    $('read-more-cart').hidden = true;
     $('cart-count').textContent = result.items.reduce((sum, x) => sum + x.quantity, 0);
     const root = $('cart-lines');
     root.replaceChildren();
     for (const item of result.items) {
         const line = el('div', undefined, 'cart-line');
-        line.append(el('h3', item.name), el('p', money(item.line_total_minor, item.currency)));
+        const heading = el('div', undefined, 'cart-line-heading');
+        heading.append(el('h3', item.name), el('p', money(item.line_total_minor, item.currency), 'cart-line-price'));
+        const controls = el('div', undefined, 'actions');
+        const quantity = el('div', undefined, 'quantity-field');
+        const label = el('label', 'Quantity');
         const input = el('input');
+        input.id = `cart-quantity-${root.childElementCount}`;
+        label.htmlFor = input.id;
         input.type = 'number';
         input.min = '1';
         input.max = '99';
@@ -240,13 +394,17 @@ async function refreshCart() {
         const update = el('button', 'Update quantity');
         update.dataset.mutation = 'true';
         update.disabled = Boolean(pending || busy);
-        update.onclick = () => mutate('cart/quantity', {
-            operation_id: crypto.randomUUID(),
-            variant_id: item.variant_id,
-            quantity: Number(input.value),
-            currency: item.currency || $('currency').value
-        });
-        const remove = el('button', 'Remove');
+        input.required = true;
+        update.onclick = () => {
+            if (!input.reportValidity()) return;
+            return mutate('cart/quantity', {
+                operation_id: crypto.randomUUID(),
+                variant_id: item.variant_id,
+                quantity: input.valueAsNumber,
+                currency: item.currency || $('currency').value
+            });
+        };
+        const remove = el('button', 'Remove', 'secondary remove-button');
         remove.dataset.mutation = 'true';
         remove.disabled = Boolean(pending || busy);
         remove.onclick = () => mutate('cart/quantity', {
@@ -255,25 +413,34 @@ async function refreshCart() {
             quantity: 0,
             currency: item.currency || $('currency').value
         });
-        line.append(input, update, remove);
+        quantity.append(label, input);
+        controls.append(quantity, update, remove);
+        line.append(heading, controls);
         root.append(line);
     }
     if (!result.items.length) root.append(el('p', 'Your cart is empty.'));
-    $('cart-totals').replaceChildren(...Object.entries(result.subtotals_minor).map(([currency, amount]) => el('p', `Subtotal (${currency}): ${money(amount,currency)}`)), el('p', result.totals_complete ? 'All displayed lines have verified current prices.' : 'Some lines have no verified current price; totals are incomplete.'), el('p', result.scope));
+    $('cart-totals').hidden = !result.items.length;
+    $('cart-totals').replaceChildren(...Object.entries(result.subtotals_minor).map(([currency, amount]) => el('p', `Subtotal (${currency}): ${money(amount,currency)}`, 'subtotal')), el('p', result.totals_complete ? 'All displayed lines have verified current prices.' : 'Some lines have no verified current price. Totals are incomplete.', 'meta'), el('p', result.scope, 'meta'));
     const history = await api('operations');
-    $('operations').replaceChildren(...history.operations.map(row => {
-        const line = el('p', `${row.operation_id}: ${row.status}`);
-        const verify = el('button', 'Verify this operation');
+    if (refresh !== cartRefresh) return;
+    const operations = history.operations.map(row => {
+        // Keep the full ID in a wrapping column beside a separate button.
+        const line = el('li', undefined, 'operation-row');
+        const metadata = el('div', undefined, 'operation-meta');
+        metadata.append(el('strong', row.status), el('code', row.operation_id));
+        const verify = el('button', 'Verify this operation', 'secondary');
         verify.type = 'button';
         verify.onclick = () => mutate('cart/retry', {
             operation_id: row.operation_id
         });
-        line.append(verify);
+        line.append(metadata, verify);
         return line;
-    }));
+    });
+    $('operations').replaceChildren(...(operations.length ? operations : [el('li', 'No recent operations.', 'meta')]));
 }
 // One playback owner releases every blob, including interrupted responses.
 let audioUrl = null;
+let systemUtterance = null;
 
 function releaseAudio() {
     if (audio) {
@@ -287,86 +454,176 @@ function releaseAudio() {
         audioUrl = null;
     }
 }
-async function speak() {
-    const epoch = deliveryEpoch;
+function stopSpeech() {
     speechAbort?.abort();
-    speechAbort = new AbortController();
+    speechAbort = null;
     releaseAudio();
-    const response = await fetch(base + 'speak', {
-        method: 'POST',
-        credentials: 'same-origin',
-        signal: speechAbort.signal
-    });
-    if (!response.ok) {
-        const result = await response.json();
-        throw new Error(result.error);
+    if (systemUtterance) {
+        systemUtterance = null;
+        window.speechSynthesis.cancel();
     }
-    const blob = await response.blob();
-    if (epoch !== deliveryEpoch) return;
-    audioUrl = URL.createObjectURL(blob);
-    audio = new Audio(audioUrl);
-    audio.onended = releaseAudio;
-    audio.onerror = releaseAudio;
+    if (readingTranscript) {
+        readingTranscript = false;
+        $('review-status').textContent = '';
+    }
+    $('cart-speech-status').textContent = '';
+    $('stop-cart-audio').hidden = true;
+    $('stop-results-audio').hidden = true;
+}
+
+function isSpeechActive() {
+    return Boolean(audio || speechAbort || systemUtterance);
+}
+
+async function speak(resource = 'speak', body, controller = new AbortController(), finished) {
+    stopSpeech();
+    speechAbort = controller;
+    let player;
     try {
-        await audio.play();
+        const response = await fetch(base + resource, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: body ? { 'Content-Type': 'application/json' } : {},
+            body: body ? JSON.stringify(body) : undefined,
+            signal: controller.signal
+        });
+        if (!response.ok) {
+            const result = await response.json();
+            throw new Error(result.error);
+        }
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        audioUrl = URL.createObjectURL(blob);
+        player = new Audio(audioUrl);
+        audio = player;
+        player.onended = player.onerror = (event) => {
+            if (audio === player) {
+                releaseAudio();
+                finished?.(event.type === 'error');
+            }
+        };
+        await player.play();
+        return response.headers;
     } catch (e) {
-        releaseAudio();
-        throw e;
+        if (audio === player) releaseAudio();
+        if (!controller.signal.aborted) throw e;
+    } finally {
+        if (speechAbort === controller) speechAbort = null;
+    }
+}
+
+async function readTranscript() {
+    const text = $('transcript').value.trim();
+    if (!text) {
+        $('review-status').textContent = 'Enter some words to read aloud.';
+        return;
+    }
+    const controller = new AbortController();
+    const playback = speak('transcript/speak', { text }, controller);
+    readingTranscript = true;
+    $('review-status').textContent = 'Preparing transcript readback…';
+    try {
+        await playback;
+        if (!controller.signal.aborted) $('review-status').textContent = '';
+    } catch {
+        if (controller.signal.aborted) return;
+        // A local system voice is useful when the configured speech service cannot play.
+        const voice = window.speechSynthesis?.getVoices().find(voice => voice.localService && voice.lang.startsWith('en'));
+        if (voice) {
+            const utterance = new SpeechSynthesisUtterance(`I heard: ${text}. Choose Submit transcript when you are ready, or press Control Enter.`);
+            systemUtterance = utterance;
+            utterance.voice = voice;
+            utterance.onerror = () => {
+                if (systemUtterance === utterance) {
+                    systemUtterance = null;
+                    $('review-status').textContent = 'Readback unavailable. Try Read transcript aloud again or review the editable transcript with your screen reader.';
+                }
+            };
+            utterance.onend = () => {
+                if (systemUtterance === utterance) systemUtterance = null;
+            };
+            $('review-status').textContent = '';
+            window.speechSynthesis.speak(utterance);
+        } else {
+            $('review-status').textContent = 'Readback unavailable. Try Read transcript aloud again or review the editable transcript with your screen reader.';
+        }
     }
 }
 window.addEventListener('pagehide', () => {
-    speechAbort?.abort();
-    releaseAudio();
+    stopSpeech();
     if (recorder) finishRecording(true);
 });
 
 async function stop() {
-    if (recorder) await finishRecording(true);
-    releaseAudio();
+    if (checkingRequest) return;
+    const original = pending?.resource === 'query' ? pending : null;
+    checkingRequest = true;
+    pendingView();
+    clearError();
+    const interrupted = $('results').getAttribute('aria-busy') === 'true';
     deliveryEpoch++;
-    speechAbort?.abort();
+    stopSpeech();
     aborter?.abort();
     aborter = null;
-    clearListing();
-    renderProducts();
+    $('stop').hidden = true;
+    if (recorder) await finishRecording(true);
+    $('record-state').textContent = 'Voice input stopped.';
+    if (interrupted) resultsState('Search stopped. Send a new request to see products.');
     try {
-        await api('cancel', {});
-        if (pending?.resource === 'query') {
+        if (original) {
+            // Aborting the browser request cannot undo a write. The server
+            // fences the original request and checks its receipt by the same ID.
+            mutationAbort?.abort();
+            announce('Stopping and checking the original request…');
             const result = await api('query/status', {
-                request_id: pending.body.request_id,
+                request_id: original.body.request_id,
                 cancel: true
             });
-            if (!['request_pending', 'outcome_unknown'].includes(result.code)) {
-                pending = null;
-                pendingView();
-                announce(result.text);
-                await refreshCart();
-                return;
-            }
+            if (unverifiedCodes.has(result.code)) throw new Error(result.text || 'The request still needs verification.');
+            pending = null;
+            announce(requestMessage(result));
+            await refreshCart();
+        } else {
+            await api('cancel', {});
+            announce('Stopped. Any already committed cart change remains committed.');
         }
-        announce('Stopped. Any already committed cart change remains committed.');
     } catch (e) {
-        error(e.message + ' Keep any original pending operation.');
+        error(pending ? e.message + ' Keep the original pending operation.' : e.message);
+    } finally {
+        checkingRequest = false;
+        pendingView();
+        if (original && activeDialog()?.id === 'assistant-tools') {
+            $(pending ? 'assistant-retry' : 'assistant-query').focus();
+        }
     }
 }
 
 async function startRecording() {
     if (recorder) return finishRecording(false);
-    if (aborter) await stop();
+    if (!storeReady || openingMic || $('record').disabled) return;
+    if (busy || pending || checkingRequest || aborter) {
+        $('record-state').textContent = pending && !busy && !checkingRequest ?
+            'Check the outstanding request before recording again.' :
+            'Wait for the current request to finish before recording again.';
+        return;
+    }
+    openingMic = true;
     deliveryEpoch++;
-    speechAbort?.abort();
     const epoch = deliveryEpoch;
     clearError();
-    releaseAudio();
+    hideReview();
+    stopSpeech();
+    $('record-state').textContent = 'Waiting for microphone permission…';
+    let stream, context;
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+        stream = await navigator.mediaDevices.getUserMedia({
             audio: true
         });
         if (epoch !== deliveryEpoch) {
             stream.getTracks().forEach(track => track.stop());
             return;
         }
-        const context = new AudioContext();
+        context = new AudioContext();
         const source = context.createMediaStreamSource(stream);
         const processor = context.createScriptProcessor(4096, 1, 1);
         const frames = [];
@@ -382,11 +639,18 @@ async function startRecording() {
             epoch,
             timer: setTimeout(() => finishRecording(false), 30000)
         };
-        $('record').textContent = 'End voice input';
-        $('record').setAttribute('aria-pressed', 'true');
-        $('record-state').textContent = 'Recording. End the turn when ready; maximum 30 seconds.';
+        $('record-label').textContent = 'End voice input';
+        $('record').dataset.recording = 'true';
+        $('record-state').textContent = 'Recording. Choose End voice input when ready. The limit is 30 seconds.';
     } catch (e) {
-        error('Microphone unavailable or permission denied. Use text input.');
+        stream?.getTracks().forEach(track => track.stop());
+        if (context && context.state !== 'closed') await context.close().catch(() => {});
+        if (epoch === deliveryEpoch) {
+            $('record-state').textContent = 'Microphone unavailable or permission denied. Use text input.';
+            $('assistant-query').focus();
+        }
+    } finally {
+        openingMic = false;
     }
 }
 async function finishRecording(discard) {
@@ -398,9 +662,9 @@ async function finishRecording(discard) {
     rec.source.disconnect();
     rec.stream.getTracks().forEach(track => track.stop());
     const rate = rec.context.sampleRate;
-    await rec.context.close();
-    $('record').textContent = 'Start voice input';
-    $('record').setAttribute('aria-pressed', 'false');
+    $('record-label').textContent = 'Start voice input';
+    $('record').dataset.recording = 'false';
+    rec.context.close().catch(() => {});
     if (discard) {
         $('record-state').textContent = 'Recording discarded.';
         return;
@@ -422,21 +686,32 @@ async function finishRecording(discard) {
     const bytes = new Uint8Array(output.buffer);
     let binary = '';
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    announce('Transcribing locally; no cart action has been sent.');
+    if (!bytes.length) {
+        $('record-state').textContent = 'Nothing was recorded. Try again or type a request.';
+        return;
+    }
+    $('record-state').textContent = 'Transcribing. No shopping request has been sent.';
     const controller = new AbortController();
     aborter = controller;
+    transcribing = true;
     try {
         const result = await api('transcribe', {
             pcm_base64: btoa(binary)
         }, undefined, controller.signal);
         if (rec.epoch !== deliveryEpoch) return;
+        if (!result.text.trim()) throw new Error('No speech was recognized. Try again or type a request.');
         $('transcript').value = result.text;
         $('review').hidden = false;
+        $('assistant-form').hidden = true;
         $('transcript').focus();
-        $('record-state').textContent = 'Review or discard the final transcript.';
+        $('record-state').textContent = 'Transcript ready for review.';
+        void readTranscript();
     } catch (e) {
-        if (e.name !== 'AbortError' && rec.epoch === deliveryEpoch) error(e.message);
+        if (e.name !== 'AbortError' && rec.epoch === deliveryEpoch) {
+            $('record-state').textContent = e.message;
+        }
     } finally {
+        transcribing = false;
         if (aborter === controller) aborter = null;
     }
 }
@@ -444,38 +719,197 @@ $('search-form').onsubmit = e => {
     e.preventDefault();
     search();
 };
+function openAssistant() {
+    if (document.querySelector('dialog[open]')) return;
+    if (pending && !busy) {
+        assistantStatus('Verify the original request before sending another one. Choose Retry same operation or Stop and check request.', true);
+    }
+    $('assistant-tools').showModal();
+    if (!$('assistant-recovery').hidden) $('assistant-retry').focus();
+    else if ($('record').disabled) $('assistant-query').focus();
+}
+
+function activeDialog() {
+    // Help can sit above VoiceCart or the cart. Keys go to the topmost dialog.
+    return [...document.querySelectorAll('dialog[open]')].at(-1);
+}
+
+function hideReview() {
+    if (readingTranscript) stopSpeech();
+    $('review').hidden = true;
+    $('assistant-form').hidden = false;
+    $('transcript').value = '';
+    $('review-status').textContent = '';
+}
+
+$('assistant-open').onclick = openAssistant;
+$('assistant-tools').onclose = () => {
+    hideReview();
+    if (openingMic || recorder || transcribing || registeringAssistant) void stop();
+};
+$('assistant-form').onsubmit = e => {
+    e.preventDefault();
+    void assistantSearch($('assistant-query').value);
+};
+const departments = [...document.querySelectorAll('[data-category]')];
+function syncDepartments() {
+    for (const department of departments) {
+        department.setAttribute('aria-pressed', String(department.dataset.category === $('department').value));
+    }
+}
+
+function resetFilters() {
+    for (const id of ['department', 'brand', 'price-min', 'budget', 'colour', 'size']) $(id).value = '';
+    $('in-stock').checked = false;
+    $('currency').value = catalogueCurrency;
+    $('bound').value = 'lt';
+    $('sort').value = 'relevance';
+    syncDepartments();
+}
+
+$('department').onchange = syncDepartments;
+$('filter-toggle').onclick = () => {
+    const panel = $('filter-controls').closest('aside');
+    const expand = panel.dataset.collapsed === 'true';
+    panel.dataset.collapsed = String(!expand);
+    $('filter-toggle').setAttribute('aria-expanded', String(expand));
+    $('filter-toggle').textContent = expand ? 'Hide filters' : 'Show filters';
+};
+$('clear-filters').onclick = () => {
+    resetFilters();
+    search();
+};
+$('sort').onchange = () => $('search-form').requestSubmit();
+$('images').onchange = () => {
+    if (lastItems.length) renderProducts();
+};
+for (const button of departments) {
+    button.onclick = () => {
+        $('department').value = button.dataset.category;
+        syncDepartments();
+        $('query').value = '';
+        $('search-form').requestSubmit();
+    };
+}
 $('record').onclick = startRecording;
 $('stop').onclick = stop;
+$('assistant-stop').onclick = () => {
+    if (recorder || openingMic || transcribing || registeringAssistant || busy || pending?.resource === 'query') void stop();
+    else {
+        stopSpeech();
+        assistantStatus('Playback stopped.');
+    }
+};
 $('repeat').onclick = async () => {
     try {
         const result = await api('repeat', {});
         announce(result.text);
-        if ($('speak').checked) await speak();
+        await speak();
     } catch (e) {
         error(e.message);
     }
 };
 $('use-transcript').onclick = () => {
-    $('query').value = $('transcript').value;
-    $('review').hidden = true;
-    search();
-};
-$('discard-transcript').onclick = () => {
-    $('review').hidden = true;
-    $('transcript').value = '';
-    $('query').focus();
-};
-$('images').onchange = renderProducts;
-$('cart-open').onclick = async () => {
-    try {
-        await refreshCart();
-        $('cart').showModal();
-    } catch (e) {
-        error(e.message);
+    const text = $('transcript').value.trim();
+    if (!text) {
+        $('review-status').textContent = 'Enter a request before submitting.';
+        $('transcript').focus();
+        return;
+    }
+    $('assistant-query').value = text;
+    hideReview();
+    $('assistant-query').focus();
+    // VoiceCart submits reviewed speech as an assistant request. The fallback
+    // keeps basic search working on installations with no configured interpreter.
+    if (assistantAvailable) assistantSearch(text);
+    else {
+        resetFilters();
+        $('query').value = text;
+        $('assistant-tools').close();
+        $('query').focus();
+        search();
     }
 };
-$('help-open').onclick = () => $('help').showModal();
+$('discard-transcript').onclick = () => {
+    hideReview();
+    $('record-state').textContent = 'Transcript discarded. You can record again or type a request.';
+    $('record').focus();
+};
+$('read-transcript').onclick = readTranscript;
+$('transcript').oninput = stopSpeech;
+async function openCart() {
+    if (!storeReady || openingCart || $('cart').open) return;
+    const dialog = activeDialog();
+    if (dialog && dialog.id !== 'assistant-tools') return;
+    openingCart = true;
+    try {
+        await refreshCart();
+        if (activeDialog() !== dialog) return;
+        stopSpeech();
+        dialog?.close();
+        $('cart-status').hidden = true;
+        $('cart-status').textContent = '';
+        $('cart').showModal();
+        $('read-cart').focus();
+    } catch (e) {
+        error(e.message);
+    } finally {
+        openingCart = false;
+    }
+}
+$('cart-open').onclick = $('assistant-cart').onclick = openCart;
+$('cart').onclose = () => {
+    if ($('cart').open) return;
+    if (!$('stop-cart-audio').hidden) stopSpeech();
+    if (document.activeElement === document.body) $('cart-open').focus();
+};
+async function readCart(offset) {
+    const status = $('cart-speech-status');
+    const failure = 'Cart playback unavailable. Your screen reader can read the verified cart below.';
+    const controller = new AbortController();
+    const playback = speak('cart/speak', {offset}, controller, failed => {
+        $('stop-cart-audio').hidden = true;
+        status.textContent = failed ? failure : '';
+    });
+    $('stop-cart-audio').hidden = false;
+    status.textContent = 'Preparing the verified cart for playback…';
+    try {
+        const headers = await playback;
+        if (!controller.signal.aborted && !$('stop-cart-audio').hidden) {
+            const next = headers?.get('X-VoiceCart-More');
+            nextCartAudioOffset = next ? Number(next) : null;
+            if (!next && document.activeElement === $('read-more-cart')) $('read-cart').focus();
+            $('read-more-cart').hidden = !next;
+            status.textContent = 'Reading the verified cart.';
+        }
+    } catch {
+        $('stop-cart-audio').hidden = true;
+        status.textContent = failure;
+    }
+}
+$('read-cart').onclick = () => readCart(0);
+$('read-more-cart').onclick = () => {
+    if (nextCartAudioOffset !== null) void readCart(nextCartAudioOffset);
+};
+$('stop-cart-audio').onclick = () => {
+    stopSpeech();
+    $('read-cart').focus();
+};
+$('help-open').onclick = () => {
+    if ($('help').open) $('help').close();
+    else {
+        stopSpeech();
+        $('help').showModal();
+    }
+};
+document.querySelectorAll('[data-help]').forEach(button => button.onclick = $('help-open').onclick);
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => $(button.dataset.close).close());
+document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('cancel', e => {
+    if (!isSpeechActive()) return;
+    e.preventDefault();
+    if (document.activeElement === $('stop-cart-audio')) $('read-cart').focus();
+    stopSpeech();
+}));
 $('previous').onclick = () => {
     offset = Math.max(0, offset - 24);
     search(false);
@@ -484,52 +918,101 @@ $('next').onclick = () => {
     offset += 24;
     search(false);
 };
-$('retry').onclick = () => {
+$('retry').onclick = $('assistant-retry').onclick = () => {
     if (pending) mutate(pending.resource, pending.body);
 };
+$('stop-pending').onclick = $('assistant-stop-pending').onclick = stop;
 document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-        if (!document.querySelector('dialog[open]')) stop();
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target instanceof Element && e.target.closest('button[data-mutation]')) {
+        e.preventDefault();
         return;
     }
-    if (!e.altKey || !$('shortcuts').checked) return;
-    const actions = {
-        s: startRecording,
-        r: () => $('repeat').click(),
-        c: () => $('cart-open').click(),
-        h: () => $('help-open').click()
-    };
-    if (actions[e.key.toLowerCase()]) {
-        e.preventDefault();
-        actions[e.key.toLowerCase()]();
+    const dialog = activeDialog();
+    if (e.key === 'Escape') {
+        if (dialog) return; // Native dialog cancellation can stop playback without also closing.
+        if (isSpeechActive()) {
+            e.preventDefault();
+            stopSpeech();
+        } else if (!dialog && (aborter || busy)) stop();
+        return;
     }
+    if (!$('shortcuts').checked || e.metaKey || e.shiftKey) return;
+    let button;
+    if (e.key === 'Enter' && e.ctrlKey && !e.altKey && dialog?.id === 'assistant-tools') {
+        button = $($('review').hidden ? 'assistant-submit' : 'use-transcript');
+    } else if (e.altKey && !e.ctrlKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'h') button = $('help-open');
+        else if (key === 'v' && !dialog) button = $('assistant-open');
+        else if (key === 'c' && (!dialog || dialog.id === 'assistant-tools')) button = $('cart-open');
+        else if (key === 'n' && dialog?.id === 'cart' && !$('read-more-cart').hidden) button = $('read-more-cart');
+        else if (key === 'x' && dialog?.id === 'assistant-tools' && !$('review').hidden) button = $('discard-transcript');
+        else if (key === 'l' && !dialog && lastListing) button = $('ack-list');
+        else if (key === 'r') {
+            if (dialog?.id === 'assistant-tools') button = $($('review').hidden ? 'repeat' : 'read-transcript');
+            else if (dialog?.id === 'cart') button = $('read-cart');
+            else if (!dialog) button = lastListing ? $('read-results') : $('repeat');
+        } else if (key === 's' && (!dialog || dialog.id === 'assistant-tools')) {
+            e.preventDefault();
+            if (!e.repeat) {
+                openAssistant();
+                $('record').click();
+            }
+            return;
+        } else if (!dialog && lastListing && /^[1-9]$/.test(key)) {
+            const card = $('results').children[Number(key) - 1];
+            if (!card) return;
+            e.preventDefault();
+            if (!e.repeat) {
+                const add = card.querySelector('[data-mutation]:enabled');
+                (add || card.querySelector('h3')).focus();
+            }
+            return;
+        }
+    }
+    if (!button) return;
+    // A held key should never submit a second shopping action.
+    e.preventDefault();
+    if (!e.repeat) button.click();
 });
+let assistantAvailable = false;
 (async () => {
     try {
         const result = await api('sessions', {});
         sessionId = result.session_id;
-        $('currency').value = result.currency;
+        catalogueCurrency = result.currency;
+        $('currency').value = catalogueCurrency;
         try {
             const capabilities = await api('capabilities');
-            $('profile').textContent = capabilities.profile === 'demo-hybrid' ? 'Hybrid demo' : 'Local core';
-            if (capabilities.environment === 'test') $('profile').textContent += ' · Test catalogue';
-            $('provider-notice').textContent = capabilities.cloud_stt || capabilities.cloud_tts ?
-                'Cloud speech is enabled. Reviewed audio/text may leave this device for the configured provider. Keys stay on the server.' :
-                'Local profile. Models suggest intent; verified merchant facts control cart changes.';
+            assistantAvailable = capabilities.intent;
+            $('profile').hidden = capabilities.environment !== 'test';
+            $('profile').textContent = 'Demo catalogue';
+            const providerNotes = [];
+            if (capabilities.cloud_intent) providerNotes.push('General assistant requests use Groq for intent. Clear numbered adds use your confirmed list directly.');
+            if (capabilities.cloud_stt) providerNotes.push('Microphone audio is sent to the configured speech provider.');
+            if (capabilities.cloud_tts) providerNotes.push('Transcripts and responses are sent to the configured speech provider for playback.');
+            if (capabilities.cloud_intent && !capabilities.cloud_stt && !capabilities.cloud_tts) providerNotes.push('Speech processing stays local.');
+            $('provider-notice').textContent = providerNotes.join(' ') || 'Verified catalogue facts control cart changes.';
+            $('cart-speech-notice').hidden = !capabilities.cloud_tts;
+            $('record').disabled = !capabilities.speech_input;
             $('record-state').textContent = capabilities.speech_input ?
                 (capabilities.cloud_stt ? 'Voice input uses the configured cloud service. Review the transcript before submitting.' : 'Voice input uses the local speech service. Review the transcript before submitting.') :
                 'Speech input is not configured. Use text, or configure a speech adapter.';
         } catch {
-            $('profile').textContent = 'Service connected';
+            $('provider-notice').textContent = 'Provider configuration could not be checked.';
         }
         const stored = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
+        storeReady = true;
         if (stored && stored.sessionId === sessionId) {
             pending = stored;
-            pendingView();
+            resultsState('Verify the original request to continue shopping.');
         } else sessionStorage.removeItem(pendingKey);
+        pendingView();
         await refreshCart();
-        await search();
+        if (!pending && deliveryEpoch === 0) await search();
     } catch (e) {
+        resultsState('The catalogue is unavailable. Check the connection and try again.');
         error(e.message);
         announce('Connection unavailable. Check the local backend and database.');
     }
@@ -543,55 +1026,129 @@ function showAssistant(result) {
             name: offer.product_name,
             price_minor: offer.unit_price_minor,
             revision: offer.catalogue_revision,
-            metadata: {},
+            product_id: result.display?.[offer.variant_id]?.product_id || offer.variant_id,
+            metadata: result.display?.[offer.variant_id] || {},
+            colour: result.display?.[offer.variant_id]?.attributes?.colour,
+            size: result.display?.[offer.variant_id]?.attributes?.size,
             can_add: true,
             historical: false,
             available: true
         }));
         total = lastItems.length;
         lastListing = result.listing;
-        $('result-summary').textContent = 'Verified eligible results; read the complete response for its claim scope.';
-        $('ack-list').hidden = false;
+        resultReadback = result.text;
+        $('result-summary').textContent = `${total} verified ${total === 1 ? 'match' : 'matches'} from VoiceCart`;
+        $('result-actions').hidden = false;
+        $('ack-list').disabled = false;
+        $('list-review-status').textContent = 'After reviewing the complete list, confirm it to use result numbers in VoiceCart.';
+        $('sort').disabled = true;
+        renderProducts();
+    } else {
+        resultsState(result.code === 'added' ?
+            'Item added. Open your cart to review the verified change.' :
+            'VoiceCart returned no product list. You can send another request or browse the catalogue.');
     }
-    renderProducts();
 }
-async function assistantSearch() {
-    if (pending || busy) {
+async function assistantSearch(text) {
+    if (!storeReady || pending || busy || checkingRequest || registeringAssistant) {
         error('Resolve the original request first.');
         return;
     }
+    text = text.trim();
+    if (!text) {
+        $('assistant-query').focus();
+        error('Enter a request for VoiceCart.');
+        return;
+    }
+    // The typed or reviewed request defines its own constraints.
+    resetFilters();
+    $('query').value = '';
     clearError();
-    clearListing();
-    renderProducts();
-    announce('Interpreting the reviewed instruction…');
+    hideReview();
+    stopSpeech();
     aborter?.abort();
+    if (recorder) void finishRecording(true);
     const epoch = ++deliveryEpoch;
+    beginResults(true);
+    announce('Interpreting your request…');
+    const controller = new AbortController();
+    aborter = controller;
+    registeringAssistant = true;
     try {
-        const registration = await api('turns', {});
+        const registration = await api('turns', {}, undefined, controller.signal);
         if (epoch !== deliveryEpoch) return;
+        aborter = null;
+        registeringAssistant = false;
         // Persist the ID and original text before a request that might mutate a cart.
-        await mutate('query', {
+        const result = await mutate('query', {
             request_id: crypto.randomUUID(),
             turn_id: registration.turn_id,
-            text: $('query').value
+            text
         });
-        if (epoch === deliveryEpoch && !pending && $('speak').checked) await speak();
+        if (epoch !== deliveryEpoch) return;
+        if (result?.listing || result?.code === 'added') $('assistant-query').value = '';
+        if (result?.listing && $('assistant-tools').open) {
+            $('assistant-tools').close();
+            $('results-heading').focus();
+        }
+        if (result && $('speak').checked) {
+            if (result.listing) $('read-results').click();
+            else await speak();
+        }
     } catch (e) {
-        if (epoch === deliveryEpoch) error(e.message);
+        if (epoch === deliveryEpoch && e.name !== 'AbortError') error(e.message);
+    } finally {
+        registeringAssistant = false;
+        if (aborter === controller) aborter = null;
+        if (epoch === deliveryEpoch && $('results').getAttribute('aria-busy') === 'true') {
+            resultsState(pending ? 'Verify the original request before starting another search.' : 'No new results. Try another request.');
+        }
     }
 }
 
-$("ack-list").onclick = async () => {
-    if (lastListing) {
+$('read-results').onclick = async () => {
+    if (!resultReadback) return;
+    const stopButton = $('stop-results-audio');
+    const failure = 'Result playback unavailable. The full response and numbered products can be read with a screen reader.';
+    try {
+        const hint = ' Choose Confirm list or press Alt L after reviewing.';
+        const text = resultReadback.length + hint.length <= 3000 ? resultReadback + hint : resultReadback;
+        const playback = speak('results/speak', {text}, new AbortController(), failed => {
+            if (document.activeElement === stopButton) $('read-results').focus();
+            stopButton.hidden = true;
+            if (failed) error(failure);
+        });
+        stopButton.hidden = false;
+        await playback;
+    } catch {
+        stopButton.hidden = true;
+        error(failure);
+    }
+};
+$('stop-results-audio').onclick = () => {
+    stopSpeech();
+    $('read-results').focus();
+};
+$('ack-list').onclick = async () => {
+    const listing = lastListing;
+    if (listing && !$('ack-list').disabled) {
+        const button = $('ack-list');
+        button.disabled = true;
         try {
             const result = await api("ack", {
-                list_id: lastListing.list_id,
-                turn_id: lastListing.turn_id
+                list_id: listing.list_id,
+                turn_id: listing.turn_id
             });
-            announce(result.acknowledged ? "Current complete list acknowledged." : "This list expired. Search again.");
-            $("ack-list").hidden = true;
+            if (lastListing !== listing) return;
+            $('list-review-status').textContent = result.acknowledged ?
+                'List confirmed. Choose a product below, or ask VoiceCart to add an item by number.' :
+                'This list expired. Search again.';
+            if (!activeDialog()) $('product-1-name')?.focus();
         } catch (e) {
-            error(e.message);
+            if (lastListing === listing) {
+                button.disabled = false;
+                error(e.message);
+            }
         }
     }
 };
