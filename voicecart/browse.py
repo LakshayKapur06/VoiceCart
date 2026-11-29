@@ -23,6 +23,11 @@ class CatalogueBrowser:
         currency=None,
         under=None,
         inclusive=False,
+        minimum=None,
+        colour="",
+        size="",
+        in_stock=False,
+        sort="relevance",
         offset=0,
         limit=24,
     ):
@@ -35,15 +40,28 @@ class CatalogueBrowser:
             or not 1 <= limit <= 100
         ):
             raise ValueError("Invalid query/pagination")
-        if under is not None and (
-            type(under) is not int or not 0 <= under <= 2**63 - 1 or not currency
+        if any(
+            bound is not None
+            and (type(bound) is not int or not 0 <= bound <= 2**63 - 1 or not currency)
+            for bound in (minimum, under)
         ):
             raise ValueError("Explicit currency and integer minor-unit bound required")
-        if type(inclusive) is not bool or any(
-            not isinstance(value, str) or len(value) > 100
-            for value in (brand, category)
+        if (
+            type(inclusive) is not bool
+            or type(in_stock) is not bool
+            or sort not in ("relevance", "price-asc", "price-desc", "name")
+            or any(
+                not isinstance(value, str) or len(value) > 100
+                for value in (brand, category, colour, size)
+            )
         ):
             raise ValueError("Invalid filter")
+        if (
+            minimum is not None
+            and under is not None
+            and (minimum > under or (minimum == under and not inclusive))
+        ):
+            raise ValueError("The minimum price must fit within the maximum price")
         if currency is not None:
             require_currency(currency)
         terms = " ".join(sorted(query_terms(query)))
@@ -78,7 +96,7 @@ class CatalogueBrowser:
                 semantic_status = "encoder generation mismatch; lexical fallback"
             rows = list(
                 connection.execute(
-                    "SELECT p.product_id,p.name,p.category,v.variant_id,v.price_minor,v.currency,v.price_freshness,v.available,v.stock_quantity,v.colour,v.size,COALESCE(m.payload,'{}'::jsonb) AS metadata,ts_rank_cd(s.lexical_document,plainto_tsquery('simple',%s)) AS score FROM products p JOIN variants v USING(product_id) JOIN variant_search s USING(variant_id) LEFT JOIN product_metadata m USING(product_id) WHERE p.active AND v.active AND (%s='' OR s.lexical_document @@ plainto_tsquery('simple',%s) OR %s) AND (%s='' OR lower(m.payload->>'brand')=lower(%s)) AND (%s='' OR p.category=%s) AND (%s::text IS NULL OR COALESCE(v.currency,m.payload->>'price_currency')=%s)",
+                    "SELECT p.product_id,p.name,p.category,v.variant_id,v.price_minor,v.currency,v.price_freshness,v.available,v.stock_quantity,v.colour,v.size,COALESCE(m.payload,'{}'::jsonb) AS metadata,ts_rank_cd(s.lexical_document,plainto_tsquery('simple',%s)) AS score FROM products p JOIN variants v USING(product_id) JOIN variant_search s USING(variant_id) LEFT JOIN product_metadata m USING(product_id) WHERE p.active AND v.active AND (%s='' OR s.lexical_document @@ plainto_tsquery('simple',%s) OR %s) AND (%s='' OR lower(m.payload->>'brand')=lower(%s)) AND (%s='' OR p.category=%s) AND (%s::text IS NULL OR COALESCE(v.currency,m.payload->>'price_currency')=%s) AND (%s='' OR lower(v.colour)=lower(%s)) AND (%s='' OR lower(v.size)=lower(%s)) AND (NOT %s OR (v.available IS TRUE AND v.stock_quantity>0)) AND (%s::bigint IS NULL OR v.price_minor >= %s)",
                     (
                         terms,
                         terms,
@@ -90,6 +108,13 @@ class CatalogueBrowser:
                         category,
                         currency,
                         currency,
+                        colour,
+                        colour,
+                        size,
+                        size,
+                        in_stock,
+                        minimum,
+                        minimum,
                     ),
                 )
             )
@@ -110,6 +135,7 @@ class CatalogueBrowser:
                     else row["price_minor"] < under
                 )
             ]
+        # Use the same tie-breakers for every page. Keep unknown prices last in both directions.
         rows.sort(
             key=lambda row: (
                 -float(row["score"]),
@@ -119,6 +145,16 @@ class CatalogueBrowser:
                 row["variant_id"],
             )
         )
+        if sort in ("price-asc", "price-desc"):
+            direction = 1 if sort == "price-asc" else -1
+            rows.sort(
+                key=lambda row: (
+                    row["price_minor"] is None,
+                    (row["price_minor"] or 0) * direction,
+                )
+            )
+        elif sort == "name":
+            rows.sort(key=lambda row: row["name"].casefold())
         cheapest = (
             min(
                 (

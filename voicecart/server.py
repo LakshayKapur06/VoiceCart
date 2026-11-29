@@ -308,6 +308,9 @@ class Handler(BaseHTTPRequestHandler):
                         "cart/quantity": "cart.adjust",
                         "transcribe": "asr",
                         "speak": "tts",
+                        "transcript/speak": "tts",
+                        "results/speak": "tts",
+                        "cart/speak": "tts",
                         "admin/import": "import",
                         "admin/login": "admin.auth",
                     }

@@ -9,10 +9,14 @@ import wave
 from dataclasses import asdict
 from urllib.parse import urlsplit
 
-from voicecart.application import Response
+import psycopg
+
+from voicecart.application import Response, display_text, money_text
 from voicecart.cart import CartError, OutcomeUnknown
+from voicecart.cloud import GroqInterpreter
 from voicecart.http_security import AccessDenied
 from voicecart.nlu import BOUND, rupees_to_minor
+from voicecart.policy import FallbackInterpreter
 from voicecart.sessions import SessionError, uuid_text
 from voicecart.voice import PiperSynthesizer, WhisperRecognizer
 
@@ -28,6 +32,41 @@ def minor_units(value):
     if type(value) is not int or not 0 <= value <= 2**63 - 1:
         raise ValueError("Integer minor units required")
     return value
+
+
+def cart_readback(cart, offset):
+    items = cart["items"]
+    if not items:
+        return "Your verified cart is empty.", None
+    if offset >= len(items):
+        return "There are no further product lines in your verified cart.", None
+    end = min(offset + 12, len(items))
+    parts = [
+        f"Your verified cart has {sum(item['quantity'] for item in items)} items."
+        if not offset
+        else f"Cart lines {offset + 1} through {end}."
+    ]
+    # A bounded page keeps speech-provider requests short without dropping cart lines.
+    for item in items[offset:end]:
+        name = display_text(item["name"], limit=100)
+        amount = item["line_total_minor"]
+        price = (
+            money_text(amount, item["currency"])
+            if amount is not None
+            else "price unverified"
+        )
+        parts.append(f"{item['quantity']} of {name}, {price}.")
+    if not offset:
+        for currency, amount in list(cart["subtotals_minor"].items())[:8]:
+            parts.append(f"Verified subtotal: {money_text(amount, currency)}.")
+        if len(cart["subtotals_minor"]) > 8:
+            parts.append("Additional currency subtotals are listed in the cart.")
+        if not cart["totals_complete"]:
+            parts.append("Some prices are unverified. Subtotals are incomplete.")
+    next_offset = end if end < len(items) else None
+    if next_offset is not None:
+        parts.append("Choose Read more cart items to continue.")
+    return " ".join(parts), next_offset
 
 
 def cookie(handler, tenant, role, identity, ttl=3600):
@@ -51,6 +90,31 @@ def session(handler, tenant):
     with app.database.connect() as connection:
         app.sessions.require(connection, identity)
     return identity
+
+
+def assistant_response(database, response):
+    payload = asdict(response)
+    if response.listing is None or not response.listing.offers:
+        return payload
+    offers = response.listing.offers
+    # Only attach current display metadata if the catalogue still matches the
+    # verified offers. Media does not change price, stock or cart authorization.
+    try:
+        with database.connect() as connection:
+            rows = connection.execute(
+                """SELECT v.variant_id, p.product_id, p.category,
+                      m.payload->'images' AS images, m.payload->>'brand' AS brand
+               FROM variants v JOIN products p USING (product_id)
+               LEFT JOIN product_metadata m USING (product_id)
+               CROSS JOIN catalogue_state c
+               WHERE c.revision=%s AND v.variant_id=ANY(%s)""",
+                (offers[0].catalogue_revision, [offer.variant_id for offer in offers]),
+            ).fetchall()
+    except psycopg.OperationalError:
+        # A media read should never erase a valid assistant response.
+        return payload
+    payload["display"] = {row["variant_id"]: row for row in rows}
+    return payload
 
 
 def customer(handler, tenant, resource):
@@ -94,6 +158,11 @@ def customer(handler, tenant, resource):
                     "profile": settings.profile,
                     "environment": web.environment,
                     "intent": app.interpreter is not None,
+                    "cloud_intent": isinstance(app.interpreter, GroqInterpreter)
+                    or (
+                        isinstance(app.interpreter, FallbackInterpreter)
+                        and isinstance(app.interpreter.primary, GroqInterpreter)
+                    ),
                     "speech_input": tenant in web.recognizers
                     or settings.asr is not None,
                     "speech_output": tenant in web.synthesizers
@@ -144,7 +213,7 @@ def customer(handler, tenant, resource):
                     return handler.reply(
                         400,
                         {
-                            "error": "Match the price in your words using the maximum-price and boundary controls, or select Shopping assistant. Price instructions are not silently ignored."
+                            "error": "Set the maximum price and boundary to match your search, or choose Use VoiceCart for a spoken or typed request."
                         },
                     )
             turn = (
@@ -156,6 +225,14 @@ def customer(handler, tenant, resource):
                 return handler.reply(
                     409, {"error": "Search cancelled; start a new turn."}
                 )
+            # Keep the existing adapter call shape for clients that omit the extra filters.
+            filters = {
+                key: body[key]
+                for key in ("colour", "size", "in_stock", "sort")
+                if key in body
+            }
+            if body.get("minimum_minor") is not None:
+                filters["minimum"] = minor_units(body["minimum_minor"])
             result = adapter.search(
                 body.get("query", ""),
                 brand=body.get("brand", ""),
@@ -167,6 +244,7 @@ def customer(handler, tenant, resource):
                 inclusive=body.get("inclusive", False),
                 offset=body.get("offset", 0),
                 limit=body.get("limit", 24),
+                **filters,
             )
             # Public product responses exclude raw source videos/payload/user identifiers.
             for item in result["items"] + (
@@ -206,10 +284,11 @@ def customer(handler, tenant, resource):
             turn = uuid_text(body["turn_id"])
             return handler.reply(
                 200,
-                asdict(
+                assistant_response(
+                    app.database,
                     app.instruction(
                         identity, body.get("request_id", turn), turn, body["text"]
-                    )
+                    ),
                 ),
             )
         if resource == "query/status" and method == "POST":
@@ -326,7 +405,35 @@ def customer(handler, tenant, resource):
                     "cart_mutated": False,
                 },
             )
-        if resource == "speak" and method == "POST":
+        if (
+            resource in ("speak", "transcript/speak", "results/speak", "cart/speak")
+            and method == "POST"
+        ):
+            headers = {}
+            if resource in ("transcript/speak", "results/speak"):
+                draft = handler.body().get("text")
+                maximum = 1000 if resource == "transcript/speak" else 3000
+                if (
+                    not isinstance(draft, str)
+                    or len(draft) > maximum
+                    or not draft.strip()
+                ):
+                    raise ValueError("Invalid readback text")
+                # Read visible text only. Playback does not confirm or submit a turn.
+                text = draft.strip()
+                if resource == "transcript/speak":
+                    text = f"I heard: {text}. Choose Submit transcript when you are ready, or press Control Enter."
+            elif resource == "cart/speak":
+                offset = handler.body().get("offset", 0)
+                if type(offset) is not int or offset < 0:
+                    raise ValueError("Invalid cart offset")
+                text, next_offset = cart_readback(adapter.cart(identity), offset)
+                if next_offset is not None:
+                    headers["X-VoiceCart-More"] = str(next_offset)
+                if app.cart.pending(identity):
+                    text += " An operation still needs verification."
+            else:
+                text = app.repeat(identity).text
             settings = web.merchants[tenant].settings
             if tenant not in web.synthesizers and (
                 settings.voice is None or settings.voice_config is None
@@ -334,10 +441,9 @@ def customer(handler, tenant, resource):
                 return handler.reply(
                     503,
                     {
-                        "error": "Local speech output is not configured. Read the text response."
+                        "error": "Speech output is unavailable. Your screen reader can read the text."
                     },
                 )
-            text = app.repeat(identity).text
             with web.speech_lock:
                 synthesizer = web.synthesizers.get(tenant)
                 if synthesizer is None:
@@ -362,7 +468,9 @@ def customer(handler, tenant, resource):
                 wav.setsampwidth(2)
                 wav.setframerate(chunks[0].sample_rate_hz)
                 wav.writeframes(b"".join(chunk.pcm_data for chunk in chunks))
-            return handler.reply(200, output.getvalue(), content_type="audio/wav")
+            return handler.reply(
+                200, output.getvalue(), headers=headers, content_type="audio/wav"
+            )
     except OutcomeUnknown:
         return handler.reply(
             409,

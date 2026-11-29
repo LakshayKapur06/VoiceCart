@@ -2,11 +2,13 @@
 
 import hashlib
 import http.client
+import io
 import json
 import os
 import threading
 import unittest
 import uuid
+import wave
 
 from tests.database_support import fabricated_document, isolated_database
 from voicecart.cart_management import CartManagement
@@ -62,7 +64,10 @@ class CustomerHTTPTests(unittest.TestCase):
         status = reply.status
         if reply.getheader("Set-Cookie"):
             self.cookie = reply.getheader("Set-Cookie").split(";")[0]
-        return status, json.loads(reply.read())
+        payload = reply.read()
+        return status, payload if reply.getheader(
+            "Content-Type"
+        ) == "audio/wav" else json.loads(payload)
 
     def test_search_add_replay_quantity_remove_and_resume(self):
         status, session = self.request("sessions", {})
@@ -164,6 +169,122 @@ class CustomerHTTPTests(unittest.TestCase):
             ],
             200,
         )
+
+    def test_store_filters_apply_before_pagination_and_preserve_cart_authority(self):
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE variants SET available=false, stock_quantity=0 WHERE variant_id='v-best'"
+            )
+        self.request("sessions", {})
+        filters = {
+            "category": "backpack",
+            "currency": "INR",
+            "colour": "Black",
+            "size": "Medium",
+            "sort": "price-desc",
+            "limit": 1,
+        }
+        status, result = self.request("search", filters)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["items"][0]["variant_id"], "v-best")
+        self.assertFalse(result["items"][0]["can_add"])
+        status, result = self.request("search", {**filters, "in_stock": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["variant_id"], "v-cheap")
+        self.assertEqual(
+            self.request(
+                "search", {**filters, "minimum_minor": "60000", "in_stock": True}
+            )[1]["total"],
+            0,
+        )
+        for invalid in (
+            {"in_stock": "true"},
+            {"sort": "unknown"},
+            {"minimum_minor": "50001", "under_minor": "50000"},
+        ):
+            self.assertEqual(self.request("search", {**filters, **invalid})[0], 400)
+
+    def test_readback_uses_displayed_text_and_authoritative_cart_without_mutation(self):
+        from voicecart.audio import AudioChunk
+
+        spoken = []
+
+        class ScriptedSynthesizer:
+            def synthesize(self, text):
+                spoken.append(text)
+                yield AudioChunk(
+                    pcm_data=b"\x01\x00" * 10, sample_rate_hz=16000, channels=1
+                )
+
+        self.server.application.synthesizers["local"] = ScriptedSynthesizer()
+        self.assertEqual(self.request("transcript/speak", {"text": "test"})[0], 403)
+        self.assertEqual(self.request("cart/speak", {})[0], 403)
+        self.request("sessions", {})
+        _, search = self.request("search", {"query": "backpack"})
+        previous = self.request("repeat", {})[1]
+        self.assertEqual(self.request("transcript/speak", {"text": " "})[0], 400)
+        status, audio = self.request("transcript/speak", {"text": "add a red bag"})
+        self.assertEqual(status, 200)
+        with wave.open(io.BytesIO(audio)) as wav:
+            self.assertEqual((wav.getframerate(), wav.getnframes()), (16000, 10))
+        self.assertEqual(len(spoken), 1)
+        self.assertIn("I heard: add a red bag.", spoken[0])
+        self.assertEqual(
+            self.request("results/speak", {"text": "1. A matching backpack."})[0], 200
+        )
+        self.assertEqual(spoken[-1], "1. A matching backpack.")
+        self.assertEqual(self.request("cart/speak", {})[0], 200)
+        self.assertEqual(spoken[-1], "Your verified cart is empty.")
+        self.assertEqual(self.request("repeat", {})[1], previous)
+        self.assertEqual(self.request("cart")[1]["items"], [])
+
+        item = next(row for row in search["items"] if row["variant_id"] == "v-cheap")
+        operation = {
+            "operation_id": str(uuid.uuid4()),
+            "variant_id": item["variant_id"],
+            "quantity": 2,
+            "currency": "INR",
+            "revision": item["revision"],
+            "unit_price_minor": item["price_minor"],
+        }
+        self.assertEqual(self.request("cart/add", operation)[1]["code"], "added")
+        previous = self.request("repeat", {})[1]
+        self.assertEqual(self.request("cart/speak", {"offset": -1})[0], 400)
+        status, audio = self.request("cart/speak", {"offset": 0})
+        self.assertEqual(status, 200)
+        with wave.open(io.BytesIO(audio)) as wav:
+            self.assertEqual((wav.getframerate(), wav.getnframes()), (16000, 10))
+        self.assertIn("2 of Backpack, 1000 rupees.", spoken[-1])
+        self.assertIn("Verified subtotal: 1000 rupees.", spoken[-1])
+        self.assertEqual(self.request("repeat", {})[1], previous)
+        self.assertEqual(self.request("cart")[1]["items"][0]["quantity"], 2)
+
+    def test_long_cart_audio_pages_all_lines_and_identifies_unverified_prices(self):
+        from voicecart.web_api import cart_readback
+
+        cart = {
+            "items": [
+                {
+                    "name": f"Bag {number}",
+                    "quantity": 1,
+                    "currency": None,
+                    "line_total_minor": None,
+                }
+                for number in range(14)
+            ],
+            "subtotals_minor": {},
+            "totals_complete": False,
+        }
+        first, offset = cart_readback(cart, 0)
+        self.assertEqual(offset, 12)
+        self.assertIn("Some prices are unverified", first)
+        self.assertIn("Read more cart items", first)
+        last, offset = cart_readback(cart, offset)
+        self.assertIsNone(offset)
+        self.assertIn("Cart lines 13 through 14.", last)
+        self.assertIn("Bag 13, price unverified.", last)
 
     def test_cancelled_asr_final_cannot_reappear_or_mutate(self):
         from dataclasses import replace
