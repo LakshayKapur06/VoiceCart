@@ -53,6 +53,13 @@ ORDINALS = {
         "first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1
     )
 }
+ORDINAL_TOKEN = r"(?:" + "|".join(ORDINALS) + r"|[1-9]\d?(?:st|nd|rd|th))"
+NUMBERED_ADD = re.compile(
+    rf"(?:please[,]?\s+)?(?:add|put)\s+(?:the\s+)?(?P<ordinal>{ORDINAL_TOKEN})"
+    r"(?:\s+(?:product|item|result|option|one))?"
+    r"(?:\s+(?:to|in|into)\s+(?:(?:the|my)\s+)?cart)?"
+    r"(?:[,]?\s+please)?[.!]?"
+)
 NEGATED_ADD = re.compile(
     r"\b(?:don't|dont|do not|not|never|without)\b.*\b(?:add|put|cart)\b", re.I
 )
@@ -193,6 +200,25 @@ class Intent:
     objective: str = "best_match"
     explicit_add: bool = False
     constraints: HardConstraints | None = None
+
+
+def ordinal_value(word: str) -> int | None:
+    if word in ORDINALS:
+        return ORDINALS[word]
+    if re.fullmatch(r"[1-9]\d?(?:st|nd|rd|th)", word):
+        number = int(word[:-2])
+        ending = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+        if word[-2:] == ("th" if 11 <= number % 100 <= 13 else ending):
+            return number
+    return None
+
+
+def numbered_add(text: str) -> Intent | None:
+    """Recognize a complete one-item command; other requests use normal interpretation."""
+    match = NUMBERED_ADD.fullmatch(" ".join(text.casefold().split()))
+    if match and (ordinal := ordinal_value(match["ordinal"])) is not None:
+        return Intent("add", ordinal=ordinal, explicit_add=True)
+    return None
 
 
 def check_shape(value, schema: dict) -> None:
@@ -413,10 +439,11 @@ def validate_interpretation(
     if raw["ordinal"] is not None:
         span = evidence(raw["ordinal"]["evidence"])
         ordinal = raw["ordinal"]["value"]
-        expected = ORDINALS.get(span)
-        if expected is None and re.fullmatch(r"[1-9]\d?(?:st|nd|rd|th)", span):
-            expected = int(re.sub(r"\D", "", span))
-        if expected != ordinal or intent != "add":
+        references = {
+            ordinal_value(word)
+            for word in re.findall(rf"\b{ORDINAL_TOKEN}\b", normalized)
+        }
+        if ordinal_value(span) != ordinal or references != {ordinal} or intent != "add":
             raise InterpretationError("Invalid result reference")
     if intent == "add" and ordinal is None and identifier is None:
         raise InterpretationError("Which result or exact variant should be added?")

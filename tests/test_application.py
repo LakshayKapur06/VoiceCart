@@ -88,6 +88,40 @@ class ApplicationSystemTests(unittest.TestCase):
         self.assertEqual(self.interpreter.calls, calls)
         self.assertEqual(self.app.cart.items(self.session), {chosen.variant_id: 1})
 
+    def test_confirmed_numbered_adds_skip_inference_and_replay_the_original_receipt(
+        self,
+    ):
+        import uuid
+
+        result = self.app.text(self.session, "find backpack")
+        self.assertTrue(
+            self.app.sessions.mark_presented(
+                self.session, result.listing.list_id, result.turn_id
+            )
+        )
+        calls = self.interpreter.calls
+        for index, phrase in (
+            (1, "Add the second product to the cart."),
+            (0, "Please put the first item in my cart."),
+        ):
+            turn = self.app.begin(self.session)
+            request = str(uuid.uuid4())
+            added = self.app.instruction(self.session, request, turn, phrase)
+            self.assertEqual(added.code, "added")
+            self.assertEqual(
+                added.receipt.variant_id, result.listing.offers[index].variant_id
+            )
+            self.assertEqual(
+                self.app.instruction(self.session, request, turn, phrase), added
+            )
+        self.assertEqual(self.interpreter.calls, calls)
+        self.assertEqual(
+            self.app.cart.items(self.session),
+            {offer.variant_id: 1 for offer in result.listing.offers[:2]},
+        )
+        invalid = self.app.text(self.session, "Add the tenth product to the cart.")
+        self.assertEqual(invalid.code, "reference_unavailable")
+
     def test_duplicate_final_is_claimed_once_in_persistent_session(self):
         turn = self.app.begin(self.session)
         final = Transcript(

@@ -23,10 +23,20 @@ from voicecart.domain import (
     SearchStatus,
 )
 from voicecart.local_http import LocalServiceError
-from voicecart.nlu import Intent, InterpretationError
+from voicecart.nlu import Intent, InterpretationError, numbered_add
 from voicecart.search import PostgresCatalogue
 from voicecart.sessions import ResultList, SessionError, SessionStore
 from voicecart.telemetry import timed
+
+UNVERIFIED_INSTRUCTIONS = frozenset(
+    (
+        "outcome_unknown",
+        "outcome_pending",
+        "request_pending",
+        "busy",
+        "database_unavailable",
+    )
+)
 
 
 def display_text(value: str, limit: int = 180) -> str:
@@ -238,7 +248,7 @@ class ShoppingApplication:
             Transcript(TranscriptKind.FINAL, text, turn_id),
             operation_id=str(record["operation_id"]),
         )
-        if result.code not in ("outcome_unknown", "outcome_pending", "busy"):
+        if result.code not in UNVERIFIED_INSTRUCTIONS:
             self.requests.finish(session_id, request_id, result)
         return result
 
@@ -264,7 +274,12 @@ class ShoppingApplication:
                 session_id,
                 "",
             )
-        if record["response"]:
+        # Older records can contain a temporary database failure. Check the
+        # original receipt instead of replaying that error as a final outcome.
+        if (
+            record["response"]
+            and record["response"]["code"] not in UNVERIFIED_INSTRUCTIONS
+        ):
             return decode_response(record["response"])
         if cancel:
             # The same session lock used by cart writes fences an unfinished
@@ -341,6 +356,8 @@ class ShoppingApplication:
         )
         if intent.ordinal is not None:
             offer = self.sessions.resolve(session_id, intent.ordinal)
+            if intent.constraints is None and intent.search is None:
+                constraints = HardConstraints(offer.currency, quantity=intent.quantity)
             command = AddCommand(
                 session_id,
                 turn_id,
@@ -531,16 +548,18 @@ class ShoppingApplication:
                     "catalogue_stale",
                     "Catalogue prices and availability have expired. Refresh the source before an add can be verified.",
                 )
-            if self.interpreter is None:
-                return self.error(
-                    session_id,
-                    turn_id,
-                    "model_unconfigured",
-                    "Local language inference is not configured. Set a verified local model and digest before using natural-language shopping.",
+            intent = numbered_add(transcript.text)
+            if intent is None:
+                if self.interpreter is None:
+                    return self.error(
+                        session_id,
+                        turn_id,
+                        "model_unconfigured",
+                        "Local language inference is not configured. Set a verified local model and digest before using natural-language shopping.",
+                    )
+                intent = self.interpreter.interpret(
+                    transcript.text, self.source.vocabulary()
                 )
-            intent = self.interpreter.interpret(
-                transcript.text, self.source.vocabulary()
-            )
             if not self.sessions.is_active(session_id, turn_id):
                 return Response("cancelled", "", session_id, turn_id)
             if self.source.inspect()["revision"] != state["revision"]:

@@ -5,6 +5,7 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -80,6 +81,36 @@ class DurableRecoveryTests(unittest.TestCase):
         application_tests.ApplicationSystemTests.setUpClass.__func__
     )
     setUp = application_tests.ApplicationSystemTests.setUp
+
+    def test_temporary_database_failure_can_recover_even_if_an_old_response_saved_it(
+        self,
+    ):
+        turn = self.app.begin(self.session)
+        request = str(uuid.uuid4())
+        text = "cheapest black backpack under 2000 and add"
+        original_final = self.app.final
+
+        def return_unverified_after_commit(*args, **kwargs):
+            committed = original_final(*args, **kwargs)
+            self.assertEqual(committed.code, "added")
+            return replace(committed, code="database_unavailable", receipt=None)
+
+        with patch.object(
+            self.app, "final", side_effect=return_unverified_after_commit
+        ):
+            result = self.app.instruction(self.session, request, turn, text)
+        self.assertEqual(result.code, "database_unavailable")
+        self.assertIsNone(self.app.requests.lookup(self.session, request)["response"])
+
+        # Exercise the existing on-disk shape from a process predating the fix.
+        self.app.requests.finish(self.session, request, result)
+        recovered = self.app.instruction_status(self.session, request, cancel=True)
+        self.assertEqual(recovered.code, "added")
+        self.assertEqual(recovered.receipt.variant_id, "v-cheap")
+        self.assertEqual(self.app.cart.items(self.session), {"v-cheap": 1})
+        self.assertEqual(
+            self.app.instruction(self.session, request, turn, text), recovered
+        )
 
     def test_response_loss_and_restart_replay_original_receipt_without_inference(self):
         turn = self.app.begin(self.session)

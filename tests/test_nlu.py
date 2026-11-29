@@ -10,6 +10,7 @@ from voicecart.local_http import LocalJSONClient, LocalServiceError, strict_json
 from voicecart.nlu import (
     InterpretationError,
     OllamaInterpreter,
+    numbered_add,
     rupees_to_minor,
     validate_interpretation,
 )
@@ -172,6 +173,29 @@ class InterpretationTests(unittest.TestCase):
         result = validate_interpretation(raw, "add second", VOCAB)
         self.assertEqual(result.ordinal, 2)
         self.assertIsNone(result.search)
+        with self.assertRaises(InterpretationError):
+            validate_interpretation(raw, "add the first or second product", VOCAB)
+
+    def test_direct_numbered_add_requires_one_complete_command(self):
+        for text, ordinal in (
+            ("Add the second product to the cart.", 2),
+            ("  PLEASE, put the 1st item into my cart!  ", 1),
+            ("add third, please", 3),
+        ):
+            with self.subTest(text=text):
+                result = numbered_add(text)
+                self.assertEqual(result.ordinal, ordinal)
+                self.assertEqual(result.quantity, 1)
+        for text in (
+            "do not add the first product",
+            "add the first or second product",
+            "add the first and second products",
+            "add the second product if it is blue",
+            "add two of the second product",
+            "add the 2rd item",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(numbered_add(text))
 
     def test_action_evidence_cannot_be_a_substring_of_address(self):
         raw = extraction(
