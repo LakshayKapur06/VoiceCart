@@ -45,15 +45,20 @@ def main():
                 return super().allow(key, limit=limit * 10, **kwargs)
 
         application.limiter = BrowserFixtureLimiter()
-        with Server(("127.0.0.1", 8089), application) as server:
+        # Let the OS pick a port so the fixture suite can run alongside the demo.
+        with Server(("127.0.0.1", 0), application) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
                 npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
                 if not npm:
                     raise RuntimeError("Install Node/npm to run browser verification")
-                subprocess.run([npm, "run", "test:browser"], check=True)
-                subprocess.run([npm, "run", "test:sdk"], check=True)
+                test_env = dict(
+                    os.environ,
+                    VOICECART_BROWSER_URL=f"http://127.0.0.1:{server.server_port}",
+                )
+                subprocess.run([npm, "run", "test:browser"], check=True, env=test_env)
+                subprocess.run([npm, "run", "test:sdk"], check=True, env=test_env)
             finally:
                 server.shutdown()
                 worker.join(timeout=5)

@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {VoiceCartMerchantClient} from './voicecart.mjs';
-const options={baseUrl:'http://127.0.0.1:8089',adminToken:'TEST-ONLY-ADMIN-KEY-DO-NOT-USE-OUTSIDE-TESTS'};
+const options={baseUrl:process.env.VOICECART_BROWSER_URL||'http://127.0.0.1:8089',adminToken:'TEST-ONLY-ADMIN-KEY-DO-NOT-USE-OUTSIDE-TESTS'};
 test('integration credential can search but cannot publish a catalogue',async()=>{
  const token='TEST-ONLY-INTEGRATION-KEY-DO-NOT-USE-OUTSIDE-TESTS';
  const client=new VoiceCartMerchantClient({baseUrl:options.baseUrl,integrationToken:token});
