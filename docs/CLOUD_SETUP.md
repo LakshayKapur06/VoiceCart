@@ -127,9 +127,8 @@ For a separate Deepgram experiment, set `VOICECART_DEEPGRAM_KEY_FILE` to the
 resolved path of `.secrets\deepgram_key`. Set `VOICECART_CLOUD_STT` or
 `VOICECART_CLOUD_TTS` to `1` for the stage you want to compare. These variables
 apply to this foreground Python process. The normal `hybrid` launcher activates
-both cloud speech stages. The current Groq-only page can show a local profile
-notice even though reviewed assistant text is sent to Groq. Use fixture requests
-and verify the data disclosure before a rehearsal with other participants.
+both cloud speech stages. The Groq-only page says that reviewed assistant
+requests go to Groq and speech processing stays local.
 
 ## 5. Comparison and promotion gate
 

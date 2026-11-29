@@ -21,18 +21,25 @@ POST sessions creates or resumes an unexpired customer capability. Other routes 
 |---|---|
 | POST sessions | `{}` → session_id, merchant, currency; sets customer cookie on new session |
 | POST turns | `{}` → turn_id; register before an async final instruction. Existing unresolved prepared operation blocks a new turn. |
-| POST search | query (0–1000 chars), optional turn_id, brand/category, currency, under_minor (integer/string), inclusive (boolean), offset≥0, limit1–100 → items,total,revision,coverage,known-price role and scope. All filters apply; text price instructions must match explicit controls or are rejected. |
+| POST search | query (0–1000 chars), optional turn_id, brand/category/colour/size, currency, minimum_minor/under_minor (integer/string), inclusive (upper-bound boolean), in_stock (boolean), sort (relevance, price-asc, price-desc, name), offset≥0, limit1–100 → items,total,revision,coverage,known-price role and scope. Filters apply before pagination. Text price instructions must match explicit controls. |
 | POST query | text (1–4000 chars), required registered turn_id → actual application Response including code/text/listing/operation_id/receipt where available. Cancelled/superseded finals cannot restart execution. |
 | POST ack | list_id,turn_id → acknowledged; user explicitly confirms the complete current list before ordinal references |
 | POST cancel | `{}` → stopped status; already committed writes remain committed and need receipt verification |
 | POST repeat | `{}` → last response without another search/write |
-| POST transcribe | pcm_base64: mono signed 16-bit little-endian 16kHz, max30s → text,requires_review=true,cart_mutated=false. Configured local ASR only; stale/cancelled results rejected. |
-| POST speak | `{}` → actual local Piper audio/wav for the last response; unavailable configuration fails with text recovery. Synthesis is not audible-delivery proof. |
+| POST transcribe | pcm_base64: mono signed 16-bit little-endian 16kHz, max30s → text,requires_review=true,cart_mutated=false. Uses the configured recognizer and rejects stale or cancelled results. |
+| POST transcript/speak | text (1–1000 chars) → audio/wav via the configured synthesizer. Reads a draft without starting a turn, replacing the last response, or changing the cart. |
+| POST results/speak | text (1–3000 chars) → audio/wav. Reads the displayed assistant response. List confirmation still requires a separate POST ack with the current list and turn IDs. |
+| POST cart/speak | offset (nonnegative integer, defaults to zero) → audio/wav read from the verified session cart. The first page reads the available subtotals and identifies unknown prices. The response uses `X-VoiceCart-More` when a subsequent page is available. |
+| POST speak | Empty body → audio/wav for the last response via the configured synthesizer. Synthesis can succeed before the browser plays the audio. |
 | GET cart | Current verified-price lines, per-currency integer subtotals, unpriced_lines/totals_complete, scope; no checkout |
 | GET operations | Up to10 recent owned add/quantity operation IDs/status/timestamps for interruption recovery; no other session records |
 | POST cart/add | operation_id,variant_id,quantity1–99,currency,revision,unit_price_minor → verified immutable receipt/application confirmation; same ID/payload replays safely |
 | POST cart/quantity | operation_id,variant_id,quantity0–99,currency → committed target-state receipt. Zero removes; increases revalidate current total stock. |
 | POST cart/retry | operation_id → reconcile/replay an existing owned authorized operation. Never creates a replacement ID. |
+
+Assistant listings can include a `display` object keyed by variant ID. It
+contains optional image and brand metadata from the offer's catalogue revision.
+It supplies no cart authorization.
 
 Each item identifies variant/product, known attributes, currency/price/freshness, source metadata, historical flag, revision and can_add. Unknown/stale offers cannot be made current by changing a client field. Public metadata excludes raw source payload/video/user fields. Historical minimum is only a lowest known matching imported price, never a live global minimum. Optional dense discovery is generation-checked and explicitly uncalibrated.
 

@@ -23,7 +23,10 @@ target is met. The latest Windows timing covers HTTP with fixture audio.
    eligible account. Keep keys out of chat, source, URLs, logs and the browser.
 4. Start `scripts/start.ps1 -Profile groq` for authorized merchant data or use
    the [disposable fixture demo](CLOUD_SETUP.md#4-optional-disposable-catalogue-for-the-video)
-   for rehearsal. The structured controls and local profile remain available.
+   for rehearsal. Open a department and a product in manual mode, then select
+   **Use VoiceCart** for assistant controls and voice input.
+   Add `--port 8090` to the fixture command to preview a separate demo at
+   `http://127.0.0.1:8090`.
 5. Measure a first turn and warm turns separately. Before recording, do a short
    voice search with playback to warm and check the actual speech stages.
    Rehearse the exact variant and expected receipt you will show.
@@ -33,7 +36,8 @@ target is met. The latest Windows timing covers HTTP with fixture audio.
 - Explain: “I built an orchestration layer that keeps model suggestions separate
   from merchant facts and makes interrupted cart actions recoverable.”
 - Show the selected local/hybrid profile and labelled catalogue source.
-- Record a bounded request, review/correct the transcript, then submit. Try
+- Record a bounded request and let VoiceCart read the transcript aloud. Correct
+  any mistakes, replay the edited wording if needed, then submit. Try
   “Find a black backpack under 2000 rupees.” Read the complete results.
 - Select an item from the results or demonstrate a reviewed exact-variant
   instruction in assistant mode. In the fixture demo use `Add variant ID v-cheap`.

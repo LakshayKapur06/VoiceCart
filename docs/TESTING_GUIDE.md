@@ -32,8 +32,7 @@ npm.cmd audit --audit-level=low
 Run one command at a time and stop on a nonzero exit code. Inspect the first
 failing `CHECK:` and its error above the final exit code. If using installed
 Chrome, set `$env:VOICECART_BROWSER_CHANNEL = 'chrome'` before the browser command.
-`scripts.run_browser` owns port 8089 while it runs. Stop the separate fixture
-demo first if it is using that port.
+`scripts.run_browser` uses a temporary loopback port so the fixture demo can keep running.
 
 `verify.py` checks the source, the installed wheel, real PostgreSQL integrations,
 types, dependency advisories and coverage. `scripts.run_browser` runs Chromium and
@@ -54,10 +53,12 @@ fault testing.
 
 | Test in the browser | Pass condition |
 |---|---|
-| Start and stop recording, then inspect the transcript before submission | Nothing is added while recording, reviewing or discarding. If the variant ID was misheard, record the raw transcript and correct it before submitting. |
-| Enable **Shopping assistant**, submit the reviewed instruction `Add variant ID v-cheap`, and enable **Speak responses** | Exactly one fixture backpack is added. Cart quantity is one. The on-screen receipt and meaningful spoken confirmation agree on item and quantity. |
+| Open **Use VoiceCart** with the keyboard, start and end voice input, listen to the readback, then edit and replay the draft using **Read transcript aloud** or **Alt+R** | Focus moves to the editable transcript. Both versions are read aloud. Recording, playback, editing and discarding leave the cart unchanged. Try this with the screen hidden and NVDA running. |
+| Run the keyboard path with **Alt+V**, **Alt+S** twice, **Ctrl+Enter**, **Alt+R**, **Alt+L**, **Alt+1**, **Enter**, **Alt+C**, then **Alt+R** | Hear and review the transcript and result list before each confirmation. Number focus alone leaves the cart unchanged. Enter adds the focused product once. In the cart, readback describes the verified items, quantities and subtotals. Try the same path with the visible buttons. |
+| Find backpacks in VoiceCart and confirm the list. In separate reviewed recordings, say “Add the second product to the cart” and “Add the first product to the cart.” | Each command adds one unit of the corresponding confirmed offer. A missing, expired, or out-of-range reference adds nothing. If an add response is lost, use **Retry same operation** or **Stop and check request** before issuing another add. |
+| In **Use VoiceCart**, enable **Speak responses** and submit the reviewed instruction `Add variant ID v-cheap` | Exactly one fixture backpack is added. Cart quantity is one. The on-screen receipt and meaningful spoken confirmation agree on item and quantity. |
 | Repeat the response, reload, and reopen the cart | The confirmation remains truthful and the same cart still has quantity one. Replay with the original operation ID is covered by the automated HTTP/SDK suites. |
-| Turn off Shopping assistant and search `backpack` with currency INR and a budget of ₹500 | **Strictly below** excludes the ₹500 fixture. **At most, inclusive** includes it. The cart stays unchanged. |
+| Close VoiceCart and search `backpack` with currency INR and a maximum price of ₹500. Then combine department, colour, size, stock and sorting controls. | **Below** excludes the ₹500 fixture. **At most** includes it. The filters combine before pagination. Old results clear when each new search starts. **Clear filters** retains the search text. |
 | Submit a negated instruction, an ambiguous choice, an invalid quantity of 0 or 100, or an unacknowledged result ordinal | No cart write. The UI asks for clarification or explains the supported recovery. |
 | Stop during transcription, interpretation or playback. Deny microphone permission and try keyboard-only and NVDA navigation. | Stale results do not reappear. Stop does not reverse an already verified add. Typed search/cart remain usable and the user can understand the list and receipt. |
 | Test unavailable cloud intent and unavailable local intent in a disposable run | The configured fallback or explicit recovery appears. Transport failure may use Qwen within the remaining deadline. An ambiguous instruction does not get retried through another model. |
