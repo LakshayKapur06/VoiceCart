@@ -37,6 +37,15 @@ class Merchant:
     integration_hash: str | None = None
 
 
+@dataclass(frozen=True)
+class DemoStorefront:
+    """Local fixture media and navigation prepared from the same catalogue."""
+
+    media_root: Path
+    image_names: frozenset[str]
+    navigation: dict[str, Any]
+
+
 class WebApplication:
     def __init__(
         self,
@@ -45,9 +54,15 @@ class WebApplication:
         environment="development",
         *,
         providers=None,
+        demo_store: DemoStorefront | None = None,
     ):
         if environment not in ("test", "development", "merchant"):
             raise ValueError("Invalid deployment environment")
+        if demo_store is not None and (
+            environment != "test" or set(merchants) != {"expanded"}
+        ):
+            raise ValueError("Expanded demo needs its own test merchant")
+        self.demo_store = demo_store
         self.environment = environment
         self.telemetry_failures = 0
         self.auth = Capabilities(secret)
@@ -214,6 +229,7 @@ class Handler(BaseHTTPRequestHandler):
         *,
         headers=None,
         content_type="application/json; charset=utf-8",
+        cache_control="no-store",
     ):
         def precise(value):
             if isinstance(value, dict):
@@ -233,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
@@ -342,9 +358,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise AccessDenied("Untrusted host")
             if origin and origin != expected:
                 raise AccessDenied("Cross-origin access is disabled")
-            if not self.server.application.limiter.allow(
-                (self.client_address[0], "all")
-            ):
+            # A few pages of thumbnails should not exhaust the voice and cart
+            # request allowance. The demo asset route has its own bounded budget.
+            image_request = (
+                self.server.application.demo_store is not None
+                and self.command == "GET"
+                and urlsplit(self.path).path.startswith("/demo-media/")
+            )
+            limiter = self.server.application.limiter
+            allowed = (
+                limiter.allow((self.client_address[0], "demo-images"), limit=600)
+                if image_request
+                else limiter.allow((self.client_address[0], "all"))
+            )
+            if not allowed:
                 return self.reply(429, {"error": "Rate limit; retry later"})
             return self.route()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -396,6 +423,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if dispatch(self):
             return None
+        storefront = self.server.application.demo_store
+        if self.command == "GET" and storefront is not None:
+            if path == "/demo-storefront.json":
+                return self.reply(200, storefront.navigation)
+            if path.startswith("/demo-media/"):
+                name = path.removeprefix("/demo-media/")
+                if (
+                    re.fullmatch(r"abo-[a-f0-9]{24}\.webp", name)
+                    and name in storefront.image_names
+                ):
+                    asset = storefront.media_root / name
+                    if not asset.is_symlink() and asset.is_file():
+                        return self.reply(
+                            200,
+                            asset.read_bytes(),
+                            content_type="image/webp",
+                            cache_control="public, max-age=31536000, immutable",
+                        )
+                return self.reply(404, {"error": "Unknown demo image"})
         # Demo media ships with the app. A flat, bounded filename keeps this
         # route inside the packaged asset directory.
         if self.command == "GET" and path.startswith("/media/"):
@@ -414,6 +460,7 @@ class Handler(BaseHTTPRequestHandler):
             "/app.js",
             "/admin.js",
             "/style.css",
+            "/expanded.css",
         ):
             from importlib import resources
 
@@ -429,7 +476,20 @@ class Handler(BaseHTTPRequestHandler):
                     if filename.endswith(".css")
                     else "text/javascript"
                 )
-                return self.reply(200, asset.read_bytes(), content_type=content_type)
+                content = asset.read_bytes()
+                if path == "/" and storefront is not None:
+                    # Both demo presets use the same interaction markup. Only
+                    # this test merchant opts into the larger shopping surface.
+                    content = content.replace(
+                        b'<html lang="en">',
+                        b'<html lang="en" data-storefront="expanded">',
+                        1,
+                    ).replace(
+                        b"</head>",
+                        b'    <link rel="stylesheet" href="/expanded.css">\n</head>',
+                        1,
+                    )
+                return self.reply(200, content, content_type=content_type)
         return self.reply(404, {"error": "Unknown endpoint"})
 
 

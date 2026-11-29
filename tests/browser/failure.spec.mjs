@@ -180,6 +180,10 @@ test('reviewed voice commands add the first and second products from the confirm
  await expect(voice).toBeHidden();
  await page.keyboard.press('Alt+l');
  await expect(page.locator('#list-review-status')).toContainText('List confirmed');
+ const continueButton = page.getByRole('button',{name:'Continue with VoiceCart'});
+ await expect(continueButton).toBeFocused();
+ await continueButton.click();
+ await expect(voice).toBeVisible();
  let releaseHistory, historyRequested;
  const holdHistory = new Promise(resolve => {releaseHistory = resolve;});
  const historyReached = new Promise(resolve => {historyRequested = resolve;});

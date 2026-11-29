@@ -20,6 +20,7 @@ class CatalogueBrowser:
         *,
         brand="",
         category="",
+        department="",
         currency=None,
         under=None,
         inclusive=False,
@@ -49,10 +50,10 @@ class CatalogueBrowser:
         if (
             type(inclusive) is not bool
             or type(in_stock) is not bool
-            or sort not in ("relevance", "price-asc", "price-desc", "name")
+            or sort not in ("relevance", "price-asc", "price-desc", "name", "featured")
             or any(
                 not isinstance(value, str) or len(value) > 100
-                for value in (brand, category, colour, size)
+                for value in (brand, category, department, colour, size)
             )
         ):
             raise ValueError("Invalid filter")
@@ -96,7 +97,22 @@ class CatalogueBrowser:
                 semantic_status = "encoder generation mismatch; lexical fallback"
             rows = list(
                 connection.execute(
-                    "SELECT p.product_id,p.name,p.category,v.variant_id,v.price_minor,v.currency,v.price_freshness,v.available,v.stock_quantity,v.colour,v.size,COALESCE(m.payload,'{}'::jsonb) AS metadata,ts_rank_cd(s.lexical_document,plainto_tsquery('simple',%s)) AS score FROM products p JOIN variants v USING(product_id) JOIN variant_search s USING(variant_id) LEFT JOIN product_metadata m USING(product_id) WHERE p.active AND v.active AND (%s='' OR s.lexical_document @@ plainto_tsquery('simple',%s) OR %s) AND (%s='' OR lower(m.payload->>'brand')=lower(%s)) AND (%s='' OR p.category=%s) AND (%s::text IS NULL OR COALESCE(v.currency,m.payload->>'price_currency')=%s) AND (%s='' OR lower(v.colour)=lower(%s)) AND (%s='' OR lower(v.size)=lower(%s)) AND (NOT %s OR (v.available IS TRUE AND v.stock_quantity>0)) AND (%s::bigint IS NULL OR v.price_minor >= %s)",
+                    """SELECT p.product_id,p.name,p.category,v.variant_id,v.price_minor,v.currency,
+                       v.price_freshness,v.available,v.stock_quantity,v.colour,v.size,
+                       COALESCE(m.payload,'{}'::jsonb) AS metadata,
+                       ts_rank_cd(s.lexical_document,plainto_tsquery('simple',%s)) AS score
+                       FROM products p JOIN variants v USING(product_id)
+                       JOIN variant_search s USING(variant_id) LEFT JOIN product_metadata m USING(product_id)
+                       WHERE p.active AND v.active
+                         AND (%s='' OR s.lexical_document @@ plainto_tsquery('simple',%s) OR %s)
+                         AND (%s='' OR lower(m.payload->>'brand')=lower(%s))
+                         AND (%s='' OR p.category=%s)
+                         AND (%s='' OR m.payload->>'department'=%s)
+                         AND (%s::text IS NULL OR COALESCE(v.currency,m.payload->>'price_currency')=%s)
+                         AND (%s='' OR lower(v.colour)=lower(%s))
+                         AND (%s='' OR lower(v.size)=lower(%s))
+                         AND (NOT %s OR (v.available IS TRUE AND v.stock_quantity>0))
+                         AND (%s::bigint IS NULL OR v.price_minor >= %s)""",
                     (
                         terms,
                         terms,
@@ -106,6 +122,8 @@ class CatalogueBrowser:
                         brand,
                         category,
                         category,
+                        department,
+                        department,
                         currency,
                         currency,
                         colour,
@@ -155,6 +173,12 @@ class CatalogueBrowser:
             )
         elif sort == "name":
             rows.sort(key=lambda row: row["name"].casefold())
+        elif sort == "featured" and not terms:
+            rows.sort(
+                key=lambda row: row["metadata"]["display_order"]
+                if type(row["metadata"].get("display_order")) is int
+                else 2**63
+            )
         cheapest = (
             min(
                 (

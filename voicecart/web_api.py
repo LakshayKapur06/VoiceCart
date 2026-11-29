@@ -103,7 +103,11 @@ def assistant_response(database, response):
         with database.connect() as connection:
             rows = connection.execute(
                 """SELECT v.variant_id, p.product_id, p.category,
-                      m.payload->'images' AS images, m.payload->>'brand' AS brand
+                      m.payload->'images' AS images, m.payload->>'brand' AS brand,
+                      m.payload->'attributes' AS attributes,
+                      m.payload->'detail_points' AS detail_points,
+                      m.payload->>'source_record_id' AS source_record_id,
+                      m.payload->>'source_revision' AS source_revision
                FROM variants v JOIN products p USING (product_id)
                LEFT JOIN product_metadata m USING (product_id)
                CROSS JOIN catalogue_state c
@@ -228,7 +232,7 @@ def customer(handler, tenant, resource):
             # Keep the existing adapter call shape for clients that omit the extra filters.
             filters = {
                 key: body[key]
-                for key in ("colour", "size", "in_stock", "sort")
+                for key in ("colour", "size", "in_stock", "sort", "department")
                 if key in body
             }
             if body.get("minimum_minor") is not None:
@@ -265,6 +269,9 @@ def customer(handler, tenant, resource):
                         "raw_price",
                         "price_currency",
                         "variant_semantics",
+                        "department",
+                        "detail_points",
+                        "demo_offer",
                     )
                 }
             if not app.sessions.is_active(identity, turn):
@@ -428,6 +435,8 @@ def customer(handler, tenant, resource):
                 if type(offset) is not int or offset < 0:
                     raise ValueError("Invalid cart offset")
                 text, next_offset = cart_readback(adapter.cart(identity), offset)
+                if web.demo_store is not None:
+                    text = "Demo prices and stock. " + text
                 if next_offset is not None:
                     headers["X-VoiceCart-More"] = str(next_offset)
                 if app.cart.pending(identity):

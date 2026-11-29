@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const tenant = new URLSearchParams(location.search).get('merchant') || 'local';
+const expandedStore = document.documentElement.dataset.storefront === 'expanded';
+const tenant = new URLSearchParams(location.search).get('merchant') || (expandedStore ? 'expanded' : 'local');
 if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(tenant)) throw new Error('Invalid merchant');
 const base = `/api/${tenant}/`;
 let sessionId, offset = 0,
@@ -40,6 +41,7 @@ function assistantStatus(text, failed = false) {
 function announce(text) {
     $('status').textContent = text;
     showCartStatus(text, false);
+    showDetailStatus(text, false);
     if ($('assistant-tools').open) assistantStatus(text);
 }
 
@@ -47,7 +49,16 @@ function error(text) {
     $('error').hidden = false;
     $('error').textContent = text;
     showCartStatus(text, true);
+    showDetailStatus(text, true);
     if ($('assistant-tools').open) assistantStatus(text, true);
+}
+
+function showDetailStatus(text, failed) {
+    const status = $('detail-status');
+    if (!$('details').open || !status) return;
+    status.dataset.error = String(failed);
+    status.textContent = text;
+    status.hidden = false;
 }
 
 function showCartStatus(text, failed) {
@@ -155,6 +166,7 @@ async function mutate(resource, body) {
     // cart UI independently so slow operation history cannot block the microphone.
     if (epoch === deliveryEpoch) {
         if (resource === 'query') showAssistant(result);
+        else if (retrying && !lastItems.length) resultsState('Operation verified. Search to continue shopping.');
         announce(requestMessage(result));
     }
     void refreshCart().catch(e => {
@@ -198,6 +210,11 @@ function beginResults(reset) {
 function showDetails(item) {
     const root = $('detail-content');
     $('details-heading').textContent = item.name;
+    if (expandedStore) {
+        showExpandedDetails(item, root);
+        $('details').showModal();
+        return;
+    }
     root.replaceChildren(el('p', money(item.price_minor, item.currency), 'cart-line-price'), el('p', `Brand: ${item.metadata.brand||'Unknown'}`), el('p', availability(item)));
     const image = productImage(item);
     if (image) root.prepend(image);
@@ -209,6 +226,53 @@ function showDetails(item) {
     $('details').showModal();
 }
 
+function showExpandedDetails(item, root) {
+    root.replaceChildren();
+    const photos = el('div', undefined, 'detail-gallery');
+    const main = demoPhoto(item.metadata.images?.[0]?.large, item.name, true);
+    photos.append(main);
+    const choices = (item.metadata.images || []).filter(entry => isDemoImage(entry.large));
+    if (choices.length > 1) {
+        const picker = el('div', undefined, 'gallery-picker');
+        for (const [index, entry] of choices.entries()) {
+            const button = el('button', undefined, 'secondary');
+            button.type = 'button';
+            button.setAttribute('aria-label', `View product photo ${index + 1}`);
+            button.setAttribute('aria-pressed', String(index === 0));
+            button.append(demoPhoto(entry.thumb));
+            button.onclick = () => {
+                main.replaceChildren(...demoPhoto(entry.large, `Product photo ${index + 1} of ${item.name}`, true).childNodes);
+                for (const option of picker.children) option.setAttribute('aria-pressed', String(option === button));
+            };
+            picker.append(button);
+        }
+        photos.append(picker);
+    }
+    const information = el('div', undefined, 'detail-information');
+    if (item.metadata.brand) information.append(el('p', item.metadata.brand, 'brand'));
+    information.append(el('p', money(item.price_minor, item.currency), 'cart-line-price'),
+        el('p', availability(item)), el('p', 'Demo price and stock', 'meta'));
+    information.append(productAddButton(item));
+    const status = el('p', undefined, 'feedback');
+    status.id = 'detail-status';
+    status.setAttribute('aria-live', 'polite');
+    status.hidden = true;
+    information.append(status);
+    const dl = el('dl');
+    for (const [label, value] of Object.entries(item.metadata.attributes || {})) {
+        dl.append(el('dt', label), el('dd', String(value)));
+    }
+    if (dl.childElementCount) information.append(dl);
+    const points = item.metadata.detail_points;
+    if (Array.isArray(points) && points.length) {
+        const list = el('ul');
+        for (const point of points) list.append(el('li', point));
+        information.append(el('h3', 'From the source listing'), list);
+    }
+    information.append(el('p', `Amazon Berkeley Objects · ${item.metadata.source_record_id || item.product_id}`, 'meta'));
+    root.append(photos, information);
+}
+
 function availability(item) {
     if (item.historical) return 'Historical price · Stock unknown';
     if (item.available === false) return 'Out of stock';
@@ -216,8 +280,30 @@ function availability(item) {
     return 'Stock unknown';
 }
 
+function isDemoImage(url) {
+    return typeof url === 'string' && /^\/demo-media\/abo-[a-f0-9]{24}\.webp$/.test(url);
+}
+
+function demoPhoto(url, alt = '', priority = false) {
+    const frame = el('div', undefined, 'demo-photo');
+    if (!isDemoImage(url)) {
+        frame.append(el('span', 'Photo unavailable', 'meta'));
+        return frame;
+    }
+    const image = el('img');
+    image.alt = alt;
+    image.loading = priority ? 'eager' : 'lazy';
+    image.decoding = 'async';
+    if (priority) image.fetchPriority = 'high';
+    image.addEventListener('error', () => frame.replaceChildren(el('span', 'Photo unavailable', 'meta')), {once:true});
+    image.src = url;
+    frame.append(image);
+    return frame;
+}
+
 function productImage(item) {
     const images = item.metadata.images;
+    if (expandedStore) return demoPhoto(images?.[0]?.thumb);
     if (!Array.isArray(images)) return null;
     const source = images.flatMap(image => [image?.large, image?.hi_res, image?.thumb]).find(url =>
         typeof url === 'string' && (/^\/media\/[a-z0-9-]{1,64}\.webp$/.test(url) ||
@@ -232,6 +318,25 @@ function productImage(item) {
     image.addEventListener('error', () => image.remove(), { once: true });
     image.src = source;
     return image;
+}
+
+function productAddButton(item) {
+    const label = item.can_add ? (expandedStore ? 'Add to cart' : 'Add to local cart') :
+        (expandedStore && item.available === false ? 'Sold out' : 'Current offer required');
+    const add = el('button', label);
+    add.type = 'button';
+    add.dataset.mutation = 'true';
+    add.dataset.eligible = String(Boolean(item.can_add));
+    add.disabled = !item.can_add || Boolean(pending || busy || checkingRequest);
+    add.onclick = () => mutate('cart/add', {
+        operation_id: crypto.randomUUID(),
+        variant_id: item.variant_id,
+        quantity: 1,
+        currency: item.currency,
+        revision: item.revision,
+        unit_price_minor: item.price_minor
+    });
+    return add;
 }
 
 function renderProducts() {
@@ -256,21 +361,9 @@ function renderProducts() {
         const details = el('button', 'Product details', 'secondary');
         details.type = 'button';
         details.onclick = () => showDetails(item);
-        const add = el('button', item.can_add ? 'Add to local cart' : 'Current offer required');
-        add.type = 'button';
+        const add = productAddButton(item);
         add.setAttribute('aria-describedby', `${heading.id} ${price.id}`);
         if (lastListing && index < 9) add.setAttribute('aria-keyshortcuts', `Alt+${index + 1}`);
-        add.dataset.mutation = 'true';
-        add.dataset.eligible = String(Boolean(item.can_add));
-        add.disabled = !item.can_add || Boolean(pending || busy);
-        add.onclick = () => mutate('cart/add', {
-            operation_id: crypto.randomUUID(),
-            variant_id: item.variant_id,
-            quantity: 1,
-            currency: item.currency,
-            revision: item.revision,
-            unit_price_minor: item.price_minor
-        });
         actions.append(details, add);
         card.append(actions);
         root.append(card);
@@ -338,14 +431,14 @@ async function search(reset = true) {
 function searchFilters() {
     const body = {
         query: $('query').value.trim(),
-        category: $('department').value,
+        [expandedStore ? 'department' : 'category']: $('department').value,
         currency: $('currency').value,
         brand: $('brand').value.trim(),
         inclusive: $('bound').value === 'lte'
     };
     const labels = [];
     if (body.query) labels.push(`Search: ${body.query}`);
-    if (body.category) labels.push($('department').selectedOptions[0].textContent);
+    if (body.category || body.department) labels.push($('department').selectedOptions[0].textContent);
     for (const [id, key, label] of [['price-min', 'minimum_minor', 'From'], ['budget', 'under_minor', body.inclusive ? 'At most' : 'Below']]) {
         const value = $(id).value.trim();
         if (!value) continue;
@@ -363,7 +456,8 @@ function searchFilters() {
         body.in_stock = true;
         labels.push('In stock only');
     }
-    if ($('sort').value !== 'relevance') body.sort = $('sort').value;
+    const sort = $('sort').value;
+    if (sort !== 'relevance' && !(sort === 'featured' && body.query)) body.sort = sort;
     if (body.currency !== catalogueCurrency) labels.push(body.currency);
     return { body, labels };
 }
@@ -742,7 +836,7 @@ function hideReview() {
     $('review-status').textContent = '';
 }
 
-$('assistant-open').onclick = openAssistant;
+$('assistant-open').onclick = $('continue-voicecart').onclick = openAssistant;
 $('assistant-tools').onclose = () => {
     hideReview();
     if (openingMic || recorder || transcribing || registeringAssistant) void stop();
@@ -751,9 +845,8 @@ $('assistant-form').onsubmit = e => {
     e.preventDefault();
     void assistantSearch($('assistant-query').value);
 };
-const departments = [...document.querySelectorAll('[data-category]')];
 function syncDepartments() {
-    for (const department of departments) {
+    for (const department of document.querySelectorAll('[data-category]')) {
         department.setAttribute('aria-pressed', String(department.dataset.category === $('department').value));
     }
 }
@@ -763,7 +856,7 @@ function resetFilters() {
     $('in-stock').checked = false;
     $('currency').value = catalogueCurrency;
     $('bound').value = 'lt';
-    $('sort').value = 'relevance';
+    $('sort').value = expandedStore ? 'featured' : 'relevance';
     syncDepartments();
 }
 
@@ -783,14 +876,17 @@ $('sort').onchange = () => $('search-form').requestSubmit();
 $('images').onchange = () => {
     if (lastItems.length) renderProducts();
 };
-for (const button of departments) {
-    button.onclick = () => {
-        $('department').value = button.dataset.category;
-        syncDepartments();
-        $('query').value = '';
-        $('search-form').requestSubmit();
-    };
+function browseDepartment(event) {
+    const button = event.target.closest('button[data-category]');
+    if (!button) return;
+    $('department').value = button.dataset.category;
+    syncDepartments();
+    $('query').value = '';
+    $('search-form').requestSubmit();
+    if (expandedStore) $('results-heading').focus();
 }
+document.querySelector('.departments').addEventListener('click', browseDepartment);
+$('department-tiles').addEventListener('click', browseDepartment);
 $('record').onclick = startRecording;
 $('stop').onclick = stop;
 $('assistant-stop').onclick = () => {
@@ -977,6 +1073,61 @@ document.addEventListener('keydown', e => {
     if (!e.repeat) button.click();
 });
 let assistantAvailable = false;
+if (expandedStore) {
+    $('expanded-search').append($('search-form'));
+    $('expanded-search').hidden = false;
+    $('query').placeholder = 'Search products and brands';
+    $('demo-cart-notice').hidden = false;
+    $('abo-attribution').hidden = false;
+    $('sort').add(new Option('Recommended', 'featured', true, true), 0);
+}
+
+async function loadExpandedNavigation() {
+    const response = await fetch('/demo-storefront.json');
+    if (!response.ok) throw new Error('Could not open the expanded catalogue.');
+    const config = await response.json();
+    const navigation = document.querySelector('.departments');
+    document.querySelector('.hero').before(navigation);
+    const all = el('button', 'All products', 'secondary');
+    all.type = 'button';
+    all.dataset.category = '';
+    navigation.replaceChildren(all);
+    $('department').replaceChildren(new Option('All products', ''));
+    for (const department of config.departments) {
+        const tab = el('button', department.label, 'secondary');
+        tab.type = 'button';
+        tab.dataset.category = department.id;
+        navigation.append(tab);
+        $('department').add(new Option(department.label, department.id));
+        const tile = el('button', undefined, 'department-tile');
+        tile.type = 'button';
+        tile.dataset.category = department.id;
+        const title = el('span', department.label, 'tile-title');
+        const count = el('span', `${department.count} products`, 'tile-count');
+        tile.append(demoPhoto(department.image), title, count);
+        $('department-tiles').append(tile);
+    }
+    syncDepartments();
+    $('department-shelf').hidden = false;
+    $('shop-heading').textContent = 'Good finds for every day.';
+    document.querySelector('.hero .intro').textContent =
+        'Shop across seven departments, or ask VoiceCart to find what fits.';
+    $('profile').textContent = 'Demo prices and stock';
+    $('profile').hidden = false;
+    const hero = $('expanded-hero-photos');
+    const featured = ['furniture', 'lighting', 'bags']
+        .map(id => config.departments.find(group => group.id === id)).filter(Boolean);
+    for (const department of featured) hero.append(demoPhoto(department.detail, '', hero.childElementCount === 0));
+    hero.hidden = false;
+    for (const [name, options] of Object.entries(config.facets)) {
+        const list = el('datalist');
+        list.id = `store-${name}-options`;
+        list.append(...options.map(option => new Option(option, option)));
+        $(name).setAttribute('list', list.id);
+        $('filter-controls').append(list);
+    }
+}
+
 (async () => {
     try {
         const result = await api('sessions', {});
@@ -986,8 +1137,10 @@ let assistantAvailable = false;
         try {
             const capabilities = await api('capabilities');
             assistantAvailable = capabilities.intent;
-            $('profile').hidden = capabilities.environment !== 'test';
-            $('profile').textContent = 'Demo catalogue';
+            if (!expandedStore) {
+                $('profile').hidden = capabilities.environment !== 'test';
+                $('profile').textContent = 'Demo catalogue';
+            }
             const providerNotes = [];
             if (capabilities.cloud_intent) providerNotes.push('General assistant requests use Groq for intent. Clear numbered adds use your confirmed list directly.');
             if (capabilities.cloud_stt) providerNotes.push('Microphone audio is sent to the configured speech provider.');
@@ -1002,15 +1155,19 @@ let assistantAvailable = false;
         } catch {
             $('provider-notice').textContent = 'Provider configuration could not be checked.';
         }
+        if (expandedStore) await loadExpandedNavigation();
         const stored = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
+        const resumingOperation = stored?.sessionId === sessionId;
         storeReady = true;
-        if (stored && stored.sessionId === sessionId) {
+        if (resumingOperation) {
             pending = stored;
             resultsState('Verify the original request to continue shopping.');
         } else sessionStorage.removeItem(pendingKey);
         pendingView();
         await refreshCart();
-        if (!pending && deliveryEpoch === 0) await search();
+        // A quick retry can finish during the initial cart refresh. In that
+        // case leave its verified receipt visible instead of auto-searching.
+        if (!resumingOperation && !pending && deliveryEpoch === 0) await search();
     } catch (e) {
         resultsState('The catalogue is unavailable. Check the connection and try again.');
         error(e.message);
@@ -1040,6 +1197,7 @@ function showAssistant(result) {
         $('result-summary').textContent = `${total} verified ${total === 1 ? 'match' : 'matches'} from VoiceCart`;
         $('result-actions').hidden = false;
         $('ack-list').disabled = false;
+        $('continue-voicecart').hidden = true;
         $('list-review-status').textContent = 'After reviewing the complete list, confirm it to use result numbers in VoiceCart.';
         $('sort').disabled = true;
         renderProducts();
@@ -1143,7 +1301,10 @@ $('ack-list').onclick = async () => {
             $('list-review-status').textContent = result.acknowledged ?
                 'List confirmed. Choose a product below, or ask VoiceCart to add an item by number.' :
                 'This list expired. Search again.';
-            if (!activeDialog()) $('product-1-name')?.focus();
+            $('continue-voicecart').hidden = !result.acknowledged;
+            if (!activeDialog()) {
+                $(result.acknowledged ? 'continue-voicecart' : 'product-1-name')?.focus();
+            }
         } catch (e) {
             if (lastListing === listing) {
                 button.disabled = false;

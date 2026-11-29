@@ -20,6 +20,7 @@
             <button id="assistant-open" class="assistant-launch" type="button" aria-haspopup="dialog" aria-controls="assistant-tools" aria-keyshortcuts="Alt+V">Use VoiceCart <kbd class="key-hint" aria-hidden="true">Alt+V</kbd></button>
             <button id="cart-open" class="secondary cart-button" type="button" aria-keyshortcuts="Alt+C">Your cart <span id="cart-count">0</span></button>
         </nav>
+        <div id="expanded-search" class="header-search" hidden></div>
     </header>
     <main id="main" class="shopping-layout">
         <section class="hero" aria-labelledby="shop-heading">
@@ -31,6 +32,7 @@
                     <p id="profile" class="profile" hidden></p>
                 </div>
             </div>
+            <div id="expanded-hero-photos" class="expanded-hero-photos" hidden></div>
         </section>
         <section class="departments" aria-label="Browse by department">
             <button class="secondary" type="button" data-category="" aria-pressed="true">All products</button>
@@ -39,6 +41,10 @@
             <button class="secondary" type="button" data-category="home" aria-pressed="false">Home</button>
             <button class="secondary" type="button" data-category="footwear" aria-pressed="false">Footwear</button>
             <button class="secondary" type="button" data-category="clothing" aria-pressed="false">Clothing</button>
+        </section>
+        <section id="department-shelf" class="department-shelf" aria-labelledby="department-heading" hidden>
+            <h2 id="department-heading">Shop by department</h2>
+            <div id="department-tiles" class="department-tiles"></div>
         </section>
         <form class="search-bar" id="search-form">
             <label for="query">Product, category or purpose</label>
@@ -94,6 +100,7 @@
                     <button id="read-results" class="secondary" type="button" aria-keyshortcuts="Alt+R">Read result list <kbd class="key-hint" aria-hidden="true">Alt+R</kbd></button>
                     <button id="stop-results-audio" class="secondary quiet" type="button" hidden>Stop reading</button>
                     <button id="ack-list" type="button" aria-keyshortcuts="Alt+L">Confirm list <kbd class="key-hint" aria-hidden="true">Alt+L</kbd></button>
+                    <button id="continue-voicecart" type="button" aria-haspopup="dialog" aria-controls="assistant-tools" aria-describedby="list-review-status" hidden>Continue with VoiceCart</button>
                 </div>
                 <p id="list-review-status" class="meta" aria-live="polite">After reviewing the complete list, confirm it to use result numbers in VoiceCart.</p>
             </div>
@@ -104,7 +111,7 @@
             </div>
         </section>
     </main>
-    <footer class="site-footer"><p>Cart changes require a verified current offer.</p><a href="/admin">Catalogue admin</a><a href="#main">Back to shopping</a></footer>
+    <footer class="site-footer"><p>Cart changes require a verified current offer.</p><details id="abo-attribution" hidden><summary>Product and photo credits</summary><p>Source data and photography by Amazon.com, from Amazon Berkeley Objects. VoiceCart selected products and resized photos. <a href="https://amazon-berkeley-objects.s3.amazonaws.com/index.html#attribution">Dataset and contributors</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p><p>Dataset and benchmark contributors include Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi (Brian) Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, and Jitendra Malik.</p></details><a href="/admin">Catalogue admin</a><a href="#main">Back to shopping</a></footer>
     <dialog id="assistant-tools" aria-labelledby="voice-heading">
         <div class="dialog-header"><h2 id="voice-heading">Ask VoiceCart</h2><button class="secondary close" type="button" data-close="assistant-tools">Close VoiceCart</button></div>
         <div class="dialog-body">
@@ -156,6 +163,7 @@
         <div class="dialog-header"><h2 id="cart-heading">Your local cart</h2><button class="secondary close" type="button" data-close="cart" autofocus>Close cart</button></div>
         <div class="dialog-body">
             <p class="meta">Changes are confirmed after a committed receipt is verified.</p>
+            <p id="demo-cart-notice" class="feedback" hidden>Demo prices and stock. Cart changes apply within this sample store.</p>
             <div class="voice-bar">
                 <button id="read-cart" type="button" aria-keyshortcuts="Alt+R">Read cart aloud <kbd class="key-hint" aria-hidden="true">Alt+R</kbd></button>
                 <button id="read-more-cart" class="secondary" type="button" aria-keyshortcuts="Alt+N" hidden>Read more cart items <kbd class="key-hint" aria-hidden="true">Alt+N</kbd></button>
