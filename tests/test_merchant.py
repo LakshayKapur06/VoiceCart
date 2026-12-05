@@ -8,6 +8,7 @@ import threading
 import unittest
 import uuid
 
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from tests.database_support import (
@@ -16,9 +17,12 @@ from tests.database_support import (
     isolated_peer_database,
 )
 from voicecart.application import ShoppingApplication
+from voicecart.contracts import StageProviders
+from voicecart.database import Database, DatabaseUnavailable
 from voicecart.ingestion import parse_import
 from voicecart.merchant import AddIntent, LocalMerchantAdapter
 from voicecart.server import Merchant, Server, WebApplication
+from voicecart.sessions import SessionError
 from voicecart.settings import Settings
 
 TOKEN = "TEST-ONLY-MERCHANT-ONE-CREDENTIAL-DO-NOT-USE"
@@ -59,6 +63,69 @@ class MerchantTests(unittest.TestCase):
         self.assertEqual(
             adapter.operation(session, str(uuid.uuid4()))["status"], "unknown"
         )
+
+    def test_authoritative_merchant_receipt_outlives_its_access_session(self):
+        app = ShoppingApplication(self.database, None)
+        adapter = LocalMerchantAdapter(app)
+        session = app.sessions.create(merchant_recovery=True)
+        operation = str(uuid.uuid4())
+        receipt = adapter.add(
+            session, AddIntent(operation, "v-best", 1, "INR", "fixture-1", 150000)
+        )
+        adjustment = str(uuid.uuid4())
+        quantity_receipt = adapter.set_quantity(session, adjustment, "v-best", 2, "INR")
+        self.assertEqual(
+            adapter.merchant_operation(session, operation)["receipt"]["committed_at"],
+            receipt.committed_at,
+        )
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE sessions SET expires_at=now()-interval '1 hour' WHERE session_id=%s",
+                (session,),
+            )
+        app.sessions.cleanup_expired()
+        with self.assertRaises(SessionError):
+            adapter.operation(session, operation)
+        self.assertEqual(
+            adapter.merchant_operation(session, operation)["receipt"]["variant_id"],
+            "v-best",
+        )
+        self.assertEqual(
+            adapter.merchant_operation(session, adjustment), quantity_receipt
+        )
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE merchant_operation_receipts SET expires_at=now()-interval '1 hour' WHERE session_id=%s",
+                (session,),
+            )
+        app.sessions.cleanup_expired()
+        with self.assertRaises(SessionError):
+            adapter.merchant_operation(session, operation)
+
+    def test_cart_and_merchant_adapter_must_be_configured_together(self):
+        merchant = Merchant(
+            Settings(os.environ["VOICECART_TEST_DSN"]),
+            hashlib.sha256(TOKEN.encode()).hexdigest(),
+        )
+        for stages in (
+            StageProviders(merchant=object()),
+            StageProviders(cart=object()),
+        ):
+            with self.assertRaisesRegex(ValueError, "both the cart stage"):
+                WebApplication(
+                    {"local": merchant}, b"x" * 32, providers={"local": stages}
+                )
+
+    def test_merchant_runtime_requires_a_separate_non_owner_login(self):
+        with self.assertRaisesRegex(DatabaseUnavailable, "non-owner"):
+            self.database.check_merchant_runtime()
+        name = "vc_test_runtime_" + uuid.uuid4().hex[:12]
+        with self.database.connect() as connection:
+            connection.execute(
+                sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(name))
+            )
+        runtime = Database(make_conninfo(os.environ["VOICECART_TEST_DSN"], user=name))
+        runtime.check_merchant_runtime()
 
     def test_real_tenant_database_auth_session_and_catalogue_isolation(self):
         with isolated_peer_database() as peer:

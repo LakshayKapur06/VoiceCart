@@ -72,7 +72,7 @@ test('a response in progress stays distinct from an unresolved add, which can be
   await expect(recover).toBeVisible();
   const statusRequest = page.waitForRequest(request=>request.url().endsWith('/query/status'));
   await recover.click();
-  expect((await statusRequest).postDataJSON()).toEqual({request_id:original, cancel:true});
+  expect((await statusRequest).postDataJSON()).toEqual({request_id:original, turn_id:expect.any(String), cancel:true});
   await expect(voice.locator('#assistant-status')).toContainText('Added 1');
   await expect(voice.getByRole('button', {name:'Send request'})).toBeEnabled();
   await expect(page.locator('#cart-count')).toHaveText('1');

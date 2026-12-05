@@ -29,7 +29,7 @@ class EventStore:
         with self.database.connect() as connection:
             groups = list(
                 connection.execute(
-                    "SELECT kind,outcome,count(*) AS count,round(avg(duration_ms)) AS mean_ms FROM application_events WHERE environment=%s GROUP BY kind,outcome ORDER BY kind,outcome",
+                    "SELECT kind,outcome,count(*) AS count,round(avg(duration_ms)) AS mean_ms,percentile_disc(0.50) WITHIN GROUP(ORDER BY duration_ms) AS p50_ms,percentile_disc(0.95) WITHIN GROUP(ORDER BY duration_ms) AS p95_ms FROM application_events WHERE environment=%s GROUP BY kind,outcome ORDER BY kind,outcome",
                     (self.environment,),
                 )
             )

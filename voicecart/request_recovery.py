@@ -47,10 +47,13 @@ class RequestRecovery:
     def __init__(self, database, sessions):
         self.database, self.sessions = database, sessions
 
-    def register(self, session, request, turn, text):
+    def register(self, session, request, turn, text, *, list_id=None):
         uuid_text(request)
         uuid_text(turn)
-        fingerprint = hashlib.sha256(json.dumps([turn, text]).encode()).hexdigest()
+        contents = [turn, text]
+        if list_id is not None:
+            contents.append(uuid_text(list_id))
+        fingerprint = hashlib.sha256(json.dumps(contents).encode()).hexdigest()
         operation = str(
             uuid.uuid5(uuid.NAMESPACE_URL, f"voicecart:{session}:{request}")
         )
@@ -84,9 +87,17 @@ class RequestRecovery:
             ).fetchone()
 
     def finish(self, session, request, response):
+        from voicecart.application import UNVERIFIED_INSTRUCTIONS
+
         with self.database.connect() as connection:
             self.sessions.require(connection, session)
             connection.execute(
-                "UPDATE assistant_requests SET response=%s WHERE session_id=%s AND request_id=%s",
-                (Jsonb(json_response(response)), session, request),
+                """UPDATE assistant_requests SET response=%s WHERE session_id=%s AND request_id=%s
+                   AND (response IS NULL OR response ->> 'code'=ANY(%s))""",
+                (
+                    Jsonb(json_response(response)),
+                    session,
+                    request,
+                    list(UNVERIFIED_INSTRUCTIONS),
+                ),
             )

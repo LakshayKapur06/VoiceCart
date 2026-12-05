@@ -70,6 +70,13 @@ class AdminHTTPTests(unittest.TestCase):
             self.cookie = reply.getheader("Set-Cookie").split(";")[0]
         return status, json.loads(reply.read())
 
+    def test_logout_revokes_the_server_side_admin_session(self):
+        self.assertEqual(self.request("login", {"token": TOKEN})[0], 200)
+        old = self.cookie
+        self.assertEqual(self.request("export")[0], 200)
+        self.assertEqual(self.request("logout", {})[0], 200)
+        self.assertEqual(self.request("export", headers={"Cookie": old})[0], 403)
+
     def test_roles_login_export_atomic_edit_conflict_and_metrics(self):
         self.assertEqual(self.request("export")[0], 403)
         self.assertEqual(self.request("login", {"token": "bad"})[0], 403)

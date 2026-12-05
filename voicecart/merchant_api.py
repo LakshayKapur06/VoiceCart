@@ -3,10 +3,11 @@
 from dataclasses import asdict
 
 from voicecart.admin import authorized
+from voicecart.browse import BrowseChanged
 from voicecart.cart import CartError, OutcomeUnknown
-from voicecart.merchant import AddIntent
+from voicecart.merchant import AddIntent, LocalMerchantAdapter
 from voicecart.sessions import SessionError
-from voicecart.web_api import minor_units
+from voicecart.web_api import browse_options, minor_units
 
 
 def merchant(handler, tenant, resource):
@@ -19,7 +20,11 @@ def merchant(handler, tenant, resource):
     try:
         if resource == "sessions":
             return handler.reply(
-                201, {"session_id": app.sessions.create(), "merchant": tenant}
+                201,
+                {
+                    "session_id": app.sessions.create(merchant_recovery=True),
+                    "merchant": tenant,
+                },
             )
         if resource == "lookup":
             return handler.reply(200, adapter.lookup(body["product_id"]))
@@ -37,6 +42,8 @@ def merchant(handler, tenant, resource):
                     brand=body.get("brand", ""),
                     offset=body.get("offset", 0),
                     limit=body.get("limit", 24),
+                    inclusive=body.get("inclusive", False),
+                    **browse_options(body),
                 ),
             )
         if resource == "cart":
@@ -69,9 +76,14 @@ def merchant(handler, tenant, resource):
                 ),
             )
         if resource == "operation":
-            return handler.reply(
-                200, adapter.operation(body["session_id"], body["operation_id"])
+            lookup = (
+                adapter.merchant_operation
+                if isinstance(adapter, LocalMerchantAdapter)
+                else adapter.operation
             )
+            return handler.reply(200, lookup(body["session_id"], body["operation_id"]))
+    except BrowseChanged as exc:
+        return handler.reply(409, {"error": str(exc), "code": "browse_changed"})
     except OutcomeUnknown:
         return handler.reply(
             409,

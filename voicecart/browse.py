@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+from psycopg import sql
+
 from voicecart.catalogue import qualify
 from voicecart.domain import Eligibility, HardConstraints, require_currency
 from voicecart.embeddings import vector_literal
 from voicecart.local_http import LocalServiceError
 from voicecart.search import query_terms
+
+
+class BrowseChanged(ValueError):
+    """A later page cannot be read in the previous ordering."""
 
 
 class CatalogueBrowser:
@@ -31,12 +39,14 @@ class CatalogueBrowser:
         sort="relevance",
         offset=0,
         limit=24,
+        page_revision=None,
+        page_ranking=None,
     ):
         if (
             not isinstance(query, str)
             or len(query) > 1000
             or type(offset) is not int
-            or offset < 0
+            or not 0 <= offset <= 2**63 - 1
             or type(limit) is not int
             or not 1 <= limit <= 100
         ):
@@ -65,6 +75,14 @@ class CatalogueBrowser:
             raise ValueError("The minimum price must fit within the maximum price")
         if currency is not None:
             require_currency(currency)
+        elif sort in ("price-asc", "price-desc"):
+            raise ValueError("Select one currency before sorting by price")
+        if (page_revision is None) != (page_ranking is None) or any(
+            not isinstance(value, str) or not 0 < len(value) <= 256
+            for value in (page_revision, page_ranking)
+            if value is not None
+        ):
+            raise ValueError("Invalid page identity")
         terms = " ".join(sorted(query_terms(query)))
         vector = None
         semantic_status = "lexical only"
@@ -77,122 +95,99 @@ class CatalogueBrowser:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            snapshot = self.database.snapshot_in(connection)
-            dense = {}
+            state = connection.execute(
+                "SELECT revision,coverage,generation,valid_until FROM catalogue_state WHERE singleton=true"
+            ).fetchone()
             semantic_active = (
                 vector is not None
                 and self.encoder is not None
-                and snapshot.state["generation"] == self.encoder.spec.generation
+                and state["generation"] == self.encoder.spec.generation
             )
-            if semantic_active and vector is not None and self.encoder is not None:
-                dense = {
-                    row["variant_id"]: float(row["similarity"])
-                    for row in connection.execute(
-                        "SELECT variant_id,1-(embedding <=> %s::vector) AS similarity FROM variant_search WHERE generation=%s",
-                        (vector_literal(vector), self.encoder.spec.generation),
-                    )
-                }
+            if semantic_active:
                 semantic_status = "exact semantic plus lexical; experimental ordering"
             elif vector is not None:
                 semantic_status = "encoder generation mismatch; lexical fallback"
-            rows = list(
-                connection.execute(
-                    """SELECT p.product_id,p.name,p.category,v.variant_id,v.price_minor,v.currency,
-                       v.price_freshness,v.available,v.stock_quantity,v.colour,v.size,
-                       COALESCE(m.payload,'{}'::jsonb) AS metadata,
-                       ts_rank_cd(s.lexical_document,plainto_tsquery('simple',%s)) AS score
-                       FROM products p JOIN variants v USING(product_id)
-                       JOIN variant_search s USING(variant_id) LEFT JOIN product_metadata m USING(product_id)
-                       WHERE p.active AND v.active
-                         AND (%s='' OR s.lexical_document @@ plainto_tsquery('simple',%s) OR %s)
-                         AND (%s='' OR lower(m.payload->>'brand')=lower(%s))
-                         AND (%s='' OR p.category=%s)
-                         AND (%s='' OR m.payload->>'department'=%s)
-                         AND (%s::text IS NULL OR COALESCE(v.currency,m.payload->>'price_currency')=%s)
-                         AND (%s='' OR lower(v.colour)=lower(%s))
-                         AND (%s='' OR lower(v.size)=lower(%s))
-                         AND (NOT %s OR (v.available IS TRUE AND v.stock_quantity>0))
-                         AND (%s::bigint IS NULL OR v.price_minor >= %s)""",
-                    (
-                        terms,
-                        terms,
-                        terms,
-                        semantic_active,
-                        brand,
-                        brand,
-                        category,
-                        category,
-                        department,
-                        department,
-                        currency,
-                        currency,
-                        colour,
-                        colour,
-                        size,
-                        size,
-                        in_stock,
-                        minimum,
-                        minimum,
-                    ),
+            ranking = "dense:" + state["generation"] if semantic_active else "lexical"
+            if page_revision is not None and (
+                page_revision != state["revision"] or page_ranking != ranking
+            ):
+                raise BrowseChanged(
+                    "The catalogue or ranking changed. Restart at the first page."
                 )
-            )
-        if terms and semantic_active:
-            rows = [
-                row
-                for row in rows
-                if float(row["score"]) > 0 or dense.get(row["variant_id"], 0) > 0
-            ]
-        if under is not None:
-            rows = [
-                row
-                for row in rows
-                if row["price_minor"] is not None
-                and (
-                    row["price_minor"] <= under
-                    if inclusive
-                    else row["price_minor"] < under
-                )
-            ]
-        # Use the same tie-breakers for every page. Keep unknown prices last in both directions.
-        rows.sort(
-            key=lambda row: (
-                -float(row["score"]),
-                -dense.get(row["variant_id"], 0.0),
-                row["price_minor"] if row["price_minor"] is not None else 2**63,
-                row["name"].casefold(),
-                row["variant_id"],
-            )
-        )
-        if sort in ("price-asc", "price-desc"):
-            direction = 1 if sort == "price-asc" else -1
-            rows.sort(
-                key=lambda row: (
-                    row["price_minor"] is None,
-                    (row["price_minor"] or 0) * direction,
-                )
-            )
-        elif sort == "name":
-            rows.sort(key=lambda row: row["name"].casefold())
-        elif sort == "featured" and not terms:
-            rows.sort(
-                key=lambda row: row["metadata"]["display_order"]
-                if type(row["metadata"].get("display_order")) is int
-                else 2**63
-            )
-        cheapest = (
-            min(
-                (
-                    row
-                    for row in rows
-                    if row["price_minor"] is not None
-                    and (not terms or float(row["score"]) > 0)
+            expired = state["valid_until"] is None or state[
+                "valid_until"
+            ] <= datetime.now(UTC)
+            # Limit materialization in Python to the selected page and minimum.
+            # SQL still needs an exact count and a full dense comparison when enabled.
+            order = {
+                "price-asc": "price_minor ASC NULLS LAST, ",
+                "price-desc": "price_minor DESC NULLS LAST, ",
+                "name": 'lower(name) COLLATE "C", ',
+                "featured": "display_order NULLS LAST, " if not terms else "",
+            }.get(sort, "")
+            order += 'score DESC,dense DESC,price_minor ASC NULLS LAST,lower(name) COLLATE "C",variant_id COLLATE "C"'
+            page = connection.execute(
+                sql.SQL("""WITH input AS (SELECT plainto_tsquery('simple',%(terms)s) AS q,
+                         %(vector)s::vector AS embedding), scored AS (
+                    SELECT p.product_id,p.name,p.category,v.variant_id,v.price_minor,v.currency,
+                           v.price_freshness,v.available,v.stock_quantity,v.colour,v.size,
+                           COALESCE(m.payload,'{{}}'::jsonb) AS metadata,
+                           CASE WHEN jsonb_typeof(m.payload->'display_order')='number'
+                                THEN (m.payload->>'display_order')::numeric END AS display_order,
+                           ts_rank_cd(s.lexical_document,i.q) AS score,
+                           CASE WHEN s.generation=%(generation)s AND i.embedding IS NOT NULL
+                                THEN COALESCE(1-(s.embedding <=> i.embedding),0) ELSE 0 END AS dense
+                    FROM products p JOIN variants v USING(product_id)
+                    JOIN variant_search s USING(variant_id) LEFT JOIN product_metadata m USING(product_id)
+                    CROSS JOIN input i
+                    WHERE p.active AND v.active
+                      AND (%(terms)s='' OR i.embedding IS NOT NULL OR s.lexical_document @@ i.q)
+                      AND (%(brand)s='' OR lower(m.payload->>'brand')=lower(%(brand)s))
+                      AND (%(category)s='' OR p.category=%(category)s)
+                      AND (%(department)s='' OR m.payload->>'department'=%(department)s)
+                      AND (%(currency)s::text IS NULL OR COALESCE(v.currency,m.payload->>'price_currency')=%(currency)s)
+                      AND (%(colour)s='' OR lower(v.colour)=lower(%(colour)s))
+                      AND (%(size)s='' OR lower(v.size)=lower(%(size)s))
+                      AND (NOT %(in_stock)s OR (NOT %(expired)s AND v.available IS TRUE AND v.stock_quantity>0))
+                      AND (%(minimum)s::bigint IS NULL OR v.price_minor >= %(minimum)s)
+                      AND (%(under)s::bigint IS NULL OR v.price_minor < %(under)s
+                           OR (%(inclusive)s AND v.price_minor = %(under)s))
+                ), matched AS MATERIALIZED (
+                    SELECT * FROM scored WHERE %(terms)s='' OR score>0 OR dense>0
+                ) SELECT (SELECT count(*) FROM matched) AS total,
+                    ARRAY(SELECT to_jsonb(p) FROM (SELECT * FROM matched ORDER BY {}
+                        LIMIT %(limit)s OFFSET %(offset)s) AS p) AS items,
+                    (SELECT to_jsonb(c) FROM (SELECT * FROM matched WHERE %(currency)s::text IS NOT NULL
+                        AND price_minor IS NOT NULL AND (%(terms)s='' OR score>0)
+                        ORDER BY price_minor,variant_id COLLATE "C" LIMIT 1) AS c) AS cheapest""").format(
+                    sql.SQL(order)
                 ),
-                key=lambda row: (row["price_minor"], row["variant_id"]),
-                default=None,
-            )
-            if currency
-            else None
-        )
+                {
+                    "terms": terms,
+                    "vector": vector_literal(vector)
+                    if semantic_active and vector
+                    else None,
+                    "generation": state["generation"],
+                    "brand": brand,
+                    "category": category,
+                    "department": department,
+                    "currency": currency,
+                    "colour": colour,
+                    "size": size,
+                    "in_stock": in_stock,
+                    "expired": expired,
+                    "minimum": minimum,
+                    "under": under,
+                    "inclusive": inclusive,
+                    "limit": limit,
+                    "offset": offset,
+                },
+            ).fetchone()
+            cheapest = page["cheapest"]
+            identifiers = [row["variant_id"] for row in page["items"]]
+            if cheapest is not None:
+                identifiers.append(cheapest["variant_id"])
+            snapshot = self.database.snapshot_in(connection, variant_ids=identifiers)
         items_by_id = {item.variant.variant_id: item for item in snapshot.items}
 
         def present(row):
@@ -212,8 +207,8 @@ class CatalogueBrowser:
             }
 
         return {
-            "items": [present(row) for row in rows[offset : offset + limit]],
-            "total": len(rows),
+            "items": [present(row) for row in page["items"]],
+            "total": page["total"],
             "offset": offset,
             "limit": limit,
             "revision": snapshot.state["revision"],
@@ -222,5 +217,6 @@ class CatalogueBrowser:
             "cheapest_scope": "Historical/verified metadata prices among all matching imported records; never a live global minimum",
             "can_claim_global_minimum": False,
             "semantic_status": semantic_status,
+            "page_ranking": ranking,
             "ranking_policy": "lexical rank, exact semantic score, historical price tie; uncalibrated",
         }

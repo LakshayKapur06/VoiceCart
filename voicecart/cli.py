@@ -97,9 +97,11 @@ def interactive(
     busy = threading.Event()
     shutdown = threading.Event()
     output_lock = threading.Lock()
-    latest = [None]
+    latest: list[Response | None] = [None]
+    reviewed_list: str | None = None
 
     def render(response):
+        nonlocal reviewed_list
         if not response.text:
             return
         with output_lock:
@@ -107,12 +109,20 @@ def interactive(
             if response.operation_id:
                 print("Operation:", response.operation_id, flush=True)
             latest[0] = response
+            if response.listing:
+                reviewed_list = None
         if speaker:
             delivery = speaker.deliver(response)
-            if delivery.kind == "response_completed" and response.listing:
-                app.sessions.mark_presented(
-                    session, response.listing.list_id, response.turn_id
+            if (
+                delivery.kind == "response_completed"
+                and response.listing
+                and (
+                    app.sessions.mark_presented(
+                        session, response.listing.list_id, response.turn_id
+                    )
                 )
+            ):
+                reviewed_list = response.listing.list_id
             if delivery.kind not in ("response_completed", "cancelled"):
                 print(
                     "Speech delivery:",
@@ -157,7 +167,9 @@ def interactive(
             try:
                 if kind == "text":
                     response = app.final(
-                        session, Transcript(TranscriptKind.FINAL, data, turn)
+                        session,
+                        Transcript(TranscriptKind.FINAL, data, turn),
+                        list_id=reviewed_list,
                     )
                 elif kind == "voice":
                     try:
@@ -179,7 +191,9 @@ def interactive(
                                 else Response("cancelled", "", session, turn)
                             )
                         else:
-                            response = app.final(session, transcript)
+                            response = app.final(
+                                session, transcript, list_id=reviewed_list
+                            )
                     except Exception:
                         response = app.error(
                             session,
@@ -226,6 +240,7 @@ def interactive(
             if text == "/quit":
                 break
             if text == "/stop":
+                reviewed_list = None
                 outcome = controller.stop()
                 try:
                     print(app.cancel(session).text)
@@ -242,13 +257,15 @@ def interactive(
                 continue
             if text == "/ack":
                 response = latest[0]
+                listing = response.listing if response else None
                 accepted = bool(
-                    response
-                    and response.listing
+                    listing
                     and app.sessions.mark_presented(
-                        session, response.listing.list_id, response.turn_id
+                        session, listing.list_id, listing.turn_id
                     )
                 )
+                if accepted and listing:
+                    reviewed_list = listing.list_id
                 print(
                     "Current result list acknowledged."
                     if accepted

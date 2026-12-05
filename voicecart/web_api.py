@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import psycopg
 
 from voicecart.application import Response, display_text, money_text
+from voicecart.browse import BrowseChanged
 from voicecart.cart import CartError, OutcomeUnknown
 from voicecart.cloud import GroqInterpreter
 from voicecart.http_security import AccessDenied
@@ -76,7 +77,11 @@ def cookie(handler, tenant, role, identity, ttl=3600):
         else ""
     )
     name = ("vca_" if role == "admin" else "vcc_") + tenant
-    token = handler.server.application.auth.issue(tenant, identity, role, ttl=ttl)
+    token = (
+        handler.server.application.auth.issue(tenant, identity, role, ttl=ttl)
+        if ttl
+        else ""
+    )
     return {
         "Set-Cookie": f"{name}={token}; Path=/api/{tenant}/; HttpOnly; SameSite=Strict; Max-Age={ttl}{secure}"
     }
@@ -121,12 +126,32 @@ def assistant_response(database, response):
     return payload
 
 
+def browse_options(body):
+    filters = {
+        key: body[key]
+        for key in (
+            "colour",
+            "size",
+            "in_stock",
+            "sort",
+            "department",
+            "page_revision",
+            "page_ranking",
+        )
+        if key in body
+    }
+    for wire_key, option in (("minimum_minor", "minimum"), ("under_minor", "under")):
+        if body.get(wire_key) is not None:
+            filters[option] = minor_units(body[wire_key])
+    return filters
+
+
 def customer(handler, tenant, resource):
     web = handler.server.application
     app = web.apps[tenant]
     method = handler.command
     if resource == "sessions" and method == "POST":
-        if not web.limiter.allow((handler.client_address[0], tenant, "sessions"), 20):
+        if not web.limiter.allow((handler.principal_ip, tenant, "sessions"), 20):
             return handler.reply(429, {"error": "Session rate limit"})
         try:
             identity = session(handler, tenant)
@@ -229,26 +254,15 @@ def customer(handler, tenant, resource):
                 return handler.reply(
                     409, {"error": "Search cancelled; start a new turn."}
                 )
-            # Keep the existing adapter call shape for clients that omit the extra filters.
-            filters = {
-                key: body[key]
-                for key in ("colour", "size", "in_stock", "sort", "department")
-                if key in body
-            }
-            if body.get("minimum_minor") is not None:
-                filters["minimum"] = minor_units(body["minimum_minor"])
             result = adapter.search(
                 body.get("query", ""),
                 brand=body.get("brand", ""),
                 category=body.get("category", ""),
                 currency=body.get("currency"),
-                under=minor_units(body["under_minor"])
-                if body.get("under_minor") is not None
-                else None,
                 inclusive=body.get("inclusive", False),
                 offset=body.get("offset", 0),
                 limit=body.get("limit", 24),
-                **filters,
+                **browse_options(body),
             )
             # Public product responses exclude raw source videos/payload/user identifiers.
             for item in result["items"] + (
@@ -294,7 +308,11 @@ def customer(handler, tenant, resource):
                 assistant_response(
                     app.database,
                     app.instruction(
-                        identity, body.get("request_id", turn), turn, body["text"]
+                        identity,
+                        body.get("request_id", turn),
+                        turn,
+                        body["text"],
+                        list_id=body.get("list_id"),
                     ),
                 ),
             )
@@ -306,7 +324,12 @@ def customer(handler, tenant, resource):
                 200,
                 asdict(
                     app.instruction_status(
-                        identity, body["request_id"], cancel=body.get("cancel", False)
+                        identity,
+                        body["request_id"],
+                        cancel=body.get("cancel", False),
+                        turn_id=uuid_text(body["turn_id"])
+                        if "turn_id" in body
+                        else None,
                     )
                 ),
             )
@@ -325,14 +348,7 @@ def customer(handler, tenant, resource):
                 },
             )
         if resource == "operations" and method == "GET":
-            with app.database.connect() as connection:
-                rows = list(
-                    connection.execute(
-                        "SELECT operation_id,status,created_at FROM commands WHERE session_id=%s UNION ALL SELECT operation_id,'committed',committed_at AS created_at FROM cart_adjustments WHERE session_id=%s ORDER BY created_at DESC LIMIT 10",
-                        (identity, identity),
-                    )
-                )
-            return handler.reply(200, {"operations": rows})
+            return handler.reply(200, {"operations": adapter.operations(identity)})
         if resource == "cart" and method == "GET":
             return handler.reply(200, adapter.cart(identity))
         if resource == "cart/add" and method == "POST":
@@ -353,7 +369,9 @@ def customer(handler, tenant, resource):
                 body["unit_price_minor"],
             )
             receipt = adapter.add(identity, intent)
-            response = app.confirmed_receipt(identity, receipt.turn_id, receipt)
+            response = app.confirmed_receipt(
+                identity, receipt.turn_id, receipt, operation_id=operation
+            )
             return handler.reply(200, asdict(response))
         if resource == "cart/quantity" and method == "POST":
             body = handler.body()
@@ -392,18 +410,22 @@ def customer(handler, tenant, resource):
                 return handler.reply(
                     503, {"error": "Local ASR is not configured. Use text input."}
                 )
-            turn = app.begin(identity)
-            cancellation = app.cancellation_event(identity, turn)
-            with web.speech_lock:
-                recognizer = web.recognizers.setdefault(tenant, None)
-                if recognizer is None:
-                    recognizer = WhisperRecognizer(settings.asr)
-                    web.recognizers[tenant] = recognizer
-            transcript = recognizer.transcribe(pcm, turn, cancelled=cancellation)
-            if cancellation.is_set() or not app.sessions.is_active(identity, turn):
-                return handler.reply(
-                    409, {"error": "Transcription cancelled. No cart action was sent."}
+            with app.capture(identity) as (capture_id, cancellation):
+                with web.speech_lock:
+                    recognizer = web.recognizers.setdefault(tenant, None)
+                    if recognizer is None:
+                        recognizer = WhisperRecognizer(settings.asr)
+                        web.recognizers[tenant] = recognizer
+                transcript = recognizer.transcribe(
+                    pcm, capture_id, cancelled=cancellation
                 )
+                with app.database.connect() as connection:
+                    app.sessions.require(connection, identity)
+                if cancellation.is_set() or transcript.turn_id != capture_id:
+                    return handler.reply(
+                        409,
+                        {"error": "Transcription cancelled. No cart action was sent."},
+                    )
             return handler.reply(
                 200,
                 {
@@ -480,6 +502,8 @@ def customer(handler, tenant, resource):
             return handler.reply(
                 200, output.getvalue(), headers=headers, content_type="audio/wav"
             )
+    except BrowseChanged as exc:
+        return handler.reply(409, {"error": str(exc), "code": "browse_changed"})
     except OutcomeUnknown:
         return handler.reply(
             409,

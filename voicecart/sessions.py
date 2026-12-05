@@ -48,15 +48,21 @@ class SessionStore:
     def __init__(self, database: Database):
         self.database = database
 
-    def create(self, *, ttl_seconds: int = 3600) -> str:
+    def create(
+        self, *, ttl_seconds: int = 3600, merchant_recovery: bool = False
+    ) -> str:
         require_integer(ttl_seconds, "ttl_seconds", 60)
         if ttl_seconds > 86400:
             raise SessionError("Session lifetime is at most one day")
         identifier = str(uuid.uuid4())
         with self.database.connect() as connection:
             connection.execute(
-                "INSERT INTO sessions(session_id,expires_at) VALUES (%s,%s)",
-                (identifier, datetime.now(UTC) + timedelta(seconds=ttl_seconds)),
+                "INSERT INTO sessions(session_id,expires_at,merchant_recovery) VALUES (%s,%s,%s)",
+                (
+                    identifier,
+                    datetime.now(UTC) + timedelta(seconds=ttl_seconds),
+                    merchant_recovery,
+                ),
             )
         return identifier
 
@@ -189,34 +195,37 @@ class SessionStore:
             ).fetchone()
             return row is not None
 
+    def current_list(self, session_id: str) -> str | None:
+        with self.database.connect() as connection:
+            value = self.require(connection, session_id)["current_list_id"]
+        return str(value) if value else None
+
+    @staticmethod
+    def presented_list(connection, session, list_id):
+        if not list_id or str(session["current_list_id"]) != list_id:
+            raise SessionError("That result list is no longer current. Search again.")
+        row = connection.execute(
+            "SELECT offers FROM result_lists WHERE list_id=%s AND session_id=%s AND presented AND expires_at>clock_timestamp()",
+            (list_id, session["session_id"]),
+        ).fetchone()
+        if row is None:
+            raise SessionError(
+                "Read or replay the complete current result list before selecting an item."
+            )
+        return row["offers"]
+
     def resolve(
         self, session_id: str, ordinal: int, *, list_id: str | None = None
     ) -> Offer:
         require_integer(ordinal, "ordinal", 1)
         with self.database.connect() as connection:
             session = self.require(connection, session_id)
-            current = (
-                str(session["current_list_id"]) if session["current_list_id"] else None
+            offers = self.presented_list(
+                connection, session, list_id or str(session["current_list_id"])
             )
-            if current is None or (list_id is not None and list_id != current):
-                raise SessionError(
-                    "That result list is no longer current. Search again."
-                )
-            row = connection.execute(
-                "SELECT * FROM result_lists WHERE list_id=%s AND session_id=%s",
-                (current, session_id),
-            ).fetchone()
-            if (
-                row is None
-                or not row["presented"]
-                or row["expires_at"] <= datetime.now(UTC)
-            ):
-                raise SessionError(
-                    "Read or replay the complete current result list before selecting an item."
-                )
-            if ordinal > len(row["offers"]):
+            if ordinal > len(offers):
                 raise SessionError("That result number is not in the current list.")
-            return Offer(**row["offers"][ordinal - 1])
+            return Offer(**offers[ordinal - 1])
 
     def cancel(self, session_id: str) -> None:
         with self.database.connect() as connection:
@@ -230,7 +239,25 @@ class SessionStore:
                 (session_id,),
             )
 
+    def cancel_turn(self, session_id: str, turn_id: str) -> None:
+        # Use the same session lock as cart writes so recovery can tell whether
+        # the original command committed before it was fenced.
+        with self.database.connect() as connection:
+            self.require(connection, session_id, lock=True)
+            connection.execute(
+                "UPDATE commands SET status='cancelled',failure_code='cancelled' WHERE session_id=%s AND turn_id=%s AND status='prepared'",
+                (session_id, turn_id),
+            )
+            connection.execute(
+                "UPDATE sessions SET active_turn=NULL,current_list_id=NULL WHERE session_id=%s AND active_turn=%s",
+                (session_id, turn_id),
+            )
+
     def cleanup_expired(self) -> int:
         with self.database.connect() as connection:
             cursor = connection.execute("DELETE FROM sessions WHERE expires_at<=now()")
+            connection.execute(
+                "DELETE FROM merchant_operation_receipts WHERE expires_at<=now()"
+            )
+            connection.execute("DELETE FROM admin_sessions WHERE expires_at<=now()")
             return cursor.rowcount

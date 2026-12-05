@@ -46,6 +46,7 @@ class Settings:
     cloud_stt: bool = False
     cloud_tts: bool = False
     cloud_model: str = "openai/gpt-oss-20b"
+    demo_grammar: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:

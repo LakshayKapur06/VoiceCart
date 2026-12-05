@@ -26,6 +26,7 @@ let lastSearch = null;
 let transcribing = false;
 let registeringAssistant = false;
 let confirmingList = false;
+let confirmedListId = null;
 let openingCart = false;
 let storeReady = false;
 let resultReadback = '';
@@ -101,6 +102,7 @@ async function api(resource, body, method, signal) {
     const result = await response.json();
     if (!response.ok) {
         const failure = new Error(result.error || `Request failed (${response.status})`);
+        failure.code = result.code;
         failure.outcome = result.outcome;
         throw failure;
     }
@@ -115,11 +117,18 @@ function pendingView() {
     $('stop-pending').hidden = !needsQueryRecovery;
     $('assistant-recovery').hidden = !needsQueryRecovery;
     $('pending-id').textContent = pending?.body.operation_id || pending?.body.request_id || '';
-    if (pending) sessionStorage.setItem(pendingKey, JSON.stringify({
-        ...pending,
-        sessionId
-    }));
-    else sessionStorage.removeItem(pendingKey);
+    try {
+        if (pending) {
+            // A reload can check the durable request by identity. Store no draft
+            // transcript in the browser once the submission has been attempted.
+            const {request_id, turn_id} = pending.body;
+            const body = pending.resource === 'query' ? {request_id, turn_id} : pending.body;
+            sessionStorage.setItem(pendingKey, JSON.stringify({resource:pending.resource, body, sessionId}));
+        } else sessionStorage.removeItem(pendingKey);
+    } catch {
+        // Some browser privacy settings disable storage. The open tab can
+        // still resolve its operation from the original in-memory identity.
+    }
     $('search-submit').disabled = !storeReady || busy || checkingRequest || confirmingList;
     $('assistant-submit').disabled = !storeReady || Boolean(busy || pending || checkingRequest || confirmingList);
     $('use-transcript').disabled = $('assistant-submit').disabled;
@@ -142,7 +151,8 @@ async function mutate(resource, body) {
     announce(retrying ? 'Checking the original request…' : 'Processing your request…');
     let result;
     try {
-        result = await api(resource, body, undefined, controller?.signal);
+        result = await api(resource === 'query' && !Object.hasOwn(body, 'text') ? 'query/status' : resource,
+            body, undefined, controller?.signal);
         if (unverifiedCodes.has(result.code)) throw new Error(result.text || 'Outcome requires verification');
         pending = null;
     } catch (e) {
@@ -184,6 +194,7 @@ function requestMessage(result) {
 
 function clearListing() {
     lastListing = null;
+    confirmedListId = null;
     resultReadback = '';
     lastItems = [];
     total = 0;
@@ -405,12 +416,14 @@ async function search(reset = true) {
         if (epoch !== deliveryEpoch) return;
         const result = await api('search', {
             ...filters.body,
+            ...(reset || !filters.page ? {} : filters.page),
             turn_id: registration.turn_id,
             offset,
             limit: 24
         }, undefined, controller.signal);
         if (epoch !== deliveryEpoch) return;
         lastSearch = filters;
+        filters.page = {page_revision:result.revision, page_ranking:result.page_ranking};
         lastItems = result.items;
         total = result.total;
         $('active-filters').hidden = filters.labels.length === 0;
@@ -422,6 +435,10 @@ async function search(reset = true) {
         if ($('speak').checked) await speak();
     } catch (e) {
         if (e.name !== 'AbortError' && epoch === deliveryEpoch) {
+            if (e.code === 'browse_changed' && !reset) {
+                announce('The catalogue or ranking changed. Returning to the first page.');
+                return await search(true);
+            }
             if ($('results').getAttribute('aria-busy') === 'true') {
                 resultsState('Search unavailable. Check the message above and try again.');
             }
@@ -676,6 +693,7 @@ async function stop() {
             announce('Stopping and checking the original request…');
             const result = await api('query/status', {
                 request_id: original.body.request_id,
+                turn_id: original.body.turn_id,
                 cancel: true
             });
             if (unverifiedCodes.has(result.code)) throw new Error(result.text || 'The request still needs verification.');
@@ -1163,13 +1181,20 @@ async function loadExpandedNavigation() {
             $('provider-notice').textContent = 'Provider configuration could not be checked.';
         }
         if (expandedStore) await loadExpandedNavigation();
-        const stored = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
+        let stored = null;
+        try {
+            stored = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
+        } catch {
+            // Checkout-free browsing remains available when storage is blocked.
+        }
         const resumingOperation = stored?.sessionId === sessionId;
         storeReady = true;
         if (resumingOperation) {
-            pending = stored;
+            pending = stored.resource === 'query' ? {
+                resource:'query', body:{request_id:stored.body.request_id, turn_id:stored.body.turn_id}
+            } : stored;
             resultsState('Verify the original request to continue shopping.');
-        } else sessionStorage.removeItem(pendingKey);
+        }
         pendingView();
         await refreshCart();
         // A quick retry can finish during the initial cart refresh. In that
@@ -1230,10 +1255,13 @@ async function assistantSearch(text) {
         error('Enter a request for VoiceCart.');
         return;
     }
+    // Capture the list shown in this tab before clearing it for the next result.
+    const listId = confirmedListId;
     // The typed or reviewed request defines its own constraints.
     resetFilters();
     $('query').value = '';
     clearError();
+    $('assistant-browse').hidden = true;
     hideReview();
     stopSpeech();
     aborter?.abort();
@@ -1253,9 +1281,15 @@ async function assistantSearch(text) {
         const result = await mutate('query', {
             request_id: crypto.randomUUID(),
             turn_id: registration.turn_id,
+            list_id: listId,
             text
         });
         if (epoch !== deliveryEpoch) return;
+        // A successful numbered add does not replace the list this tab reviewed.
+        if (result?.code === 'added') confirmedListId = listId;
+        if (result && ['inference_unavailable', 'model_unconfigured', 'clarify'].includes(result.code)) {
+            $('assistant-browse').hidden = false;
+        }
         if (result?.listing || result?.code === 'added') $('assistant-query').value = '';
         if (result?.listing && $('assistant-tools').open) {
             $('assistant-tools').close();
@@ -1295,6 +1329,11 @@ $('read-results').onclick = async () => {
         error(failure);
     }
 };
+
+$('assistant-browse').onclick = () => {
+    $('assistant-tools').close();
+    $('query').focus();
+};
 $('stop-results-audio').onclick = () => {
     stopSpeech();
     $('read-results').focus();
@@ -1318,6 +1357,7 @@ $('ack-list').onclick = async () => {
                 'List confirmed. Choose a product below, or ask VoiceCart to add an item by number.' :
                 'This list is no longer current. Search again before adding by number.';
             $('list-review-status').textContent = message;
+            confirmedListId = result.acknowledged ? listing.list_id : null;
             $('continue-voicecart').hidden = !result.acknowledged;
             if ($('assistant-tools').open) assistantStatus(message, !result.acknowledged);
             if (!activeDialog()) {

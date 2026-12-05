@@ -30,6 +30,18 @@ def turn_deadline(seconds):
         _deadline.reset(token)
 
 
+@contextmanager
+def provider_budget(has_fallback):
+    if not has_fallback:
+        yield
+        return
+    # Reserve the rest of the parent deadline for a fallback. Any operation
+    # that honors remaining() must yield control within this primary budget.
+    with turn_deadline(min(8.0, remaining() / 2)):
+        yield
+        remaining()
+
+
 class StageGate:
     def __init__(self, name, parallel=1):
         self.name = name
@@ -60,9 +72,10 @@ class FallbackInterpreter:
     def interpret(self, transcript, vocabulary):
         with self.gate.enter():
             try:
-                return self.circuit.call(
-                    lambda: self.primary.interpret(transcript, vocabulary)
-                )
+                with provider_budget(self.fallback is not None):
+                    return self.circuit.call(
+                        lambda: self.primary.interpret(transcript, vocabulary)
+                    )
             except (LocalServiceError, TimeoutError):
                 # A semantic rejection is not an outage: do not shop around for
                 # another model until an ambiguous instruction becomes accepted.
@@ -81,9 +94,10 @@ class SpeechStage:
     def transcribe(self, pcm, turn, *, cancelled=None):
         with self.gate.enter():
             try:
-                return self.circuit.call(
-                    lambda: self.primary.transcribe(pcm, turn, cancelled=cancelled)
-                )
+                with provider_budget(self.fallback is not None):
+                    return self.circuit.call(
+                        lambda: self.primary.transcribe(pcm, turn, cancelled=cancelled)
+                    )
             except (LocalServiceError, TimeoutError):
                 if self.fallback is None or (cancelled and cancelled.is_set()):
                     raise
@@ -94,10 +108,11 @@ class SpeechStage:
         with self.gate.enter():
             emitted = False
             try:
-                for chunk in self.primary.synthesize(text):
-                    remaining()
-                    emitted = True
-                    yield chunk
+                with provider_budget(self.fallback is not None):
+                    for chunk in self.primary.synthesize(text):
+                        remaining()
+                        emitted = True
+                        yield chunk
             except (LocalServiceError, TimeoutError):
                 # Never mix voices/PCM formats after part of a response escaped.
                 if emitted or self.fallback is None:

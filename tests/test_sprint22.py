@@ -153,6 +153,29 @@ class DurableRecoveryTests(unittest.TestCase):
             ShoppingApplication(self.database, None).repeat(self.session), result
         )
 
+    def test_expired_request_settles_without_cancelling_the_newer_turn(self):
+        turn = self.app.begin(self.session)
+        request = str(uuid.uuid4())
+        self.app.requests.register(self.session, request, turn, "find backpack")
+        self.assertEqual(
+            self.app.instruction_status(self.session, request).code, "request_pending"
+        )
+        current = self.app.begin(self.session)
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE assistant_requests SET created_at=now()-interval '3 minutes' WHERE request_id=%s",
+                (request,),
+            )
+        restarted = ShoppingApplication(self.database, None)
+        self.assertEqual(
+            restarted.instruction_status(self.session, request).code, "interrupted"
+        )
+        self.assertEqual(
+            restarted.instruction_status(self.session, request).code, "interrupted"
+        )
+        self.assertTrue(restarted.sessions.is_active(self.session, current))
+        self.assertEqual(restarted.cart.items(self.session), {})
+
     def test_changed_adjustment_cannot_borrow_old_receipt_during_outage(self):
         self.app.text(self.session, "cheapest black backpack under 2000 and add")
         management = CartManagement(self.database)

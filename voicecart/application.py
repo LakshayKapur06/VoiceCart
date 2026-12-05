@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import psycopg
@@ -23,7 +24,12 @@ from voicecart.domain import (
     SearchStatus,
 )
 from voicecart.local_http import LocalServiceError
-from voicecart.nlu import Intent, InterpretationError, numbered_add
+from voicecart.nlu import (
+    Intent,
+    InterpretationError,
+    numbered_add,
+    structured_demo_search,
+)
 from voicecart.search import PostgresCatalogue
 from voicecart.sessions import ResultList, SessionError, SessionStore
 from voicecart.telemetry import timed
@@ -37,6 +43,9 @@ UNVERIFIED_INSTRUCTIONS = frozenset(
         "database_unavailable",
     )
 )
+# Longer than the maximum configured 120-second provider deadline. A crashed
+# worker cannot keep a registered instruction pending for the entire session.
+REQUEST_LEASE = timedelta(seconds=150)
 
 
 def display_text(value: str, limit: int = 180) -> str:
@@ -82,10 +91,12 @@ class ShoppingApplication:
         source=None,
         cart=None,
         sessions=None,
+        demo_grammar=False,
     ):
         self.database = database
         self.providers = StageProviders()
         self.interpreter = interpreter
+        self.demo_grammar = demo_grammar
         self.catalogue = catalogue or PostgresCatalogue(database)
         self.source = source or database
         self.sessions = sessions or SessionStore(database)
@@ -96,10 +107,13 @@ class ShoppingApplication:
         self._last: dict[str, Response] = {}
         self._events: dict[str, threading.Event] = {}
         self._turns: dict[str, str] = {}
+        self._captures: dict[str, threading.Event] = {}
         self._guard = threading.RLock()
 
     def begin(self, session_id: str) -> str:
         with self._guard:
+            if capture := self._captures.pop(session_id, None):
+                capture.set()
             previous = self._events.get(session_id)
             if previous:
                 previous.set()
@@ -108,9 +122,26 @@ class ShoppingApplication:
             self._turns[session_id] = turn
             return turn
 
+    @contextmanager
+    def capture(self, session_id: str):
+        """A transcript draft has its own lifetime and never replaces a shopping turn."""
+        event = threading.Event()
+        with self._guard:
+            if previous := self._captures.get(session_id):
+                previous.set()
+            self._captures[session_id] = event
+        try:
+            yield str(uuid.uuid4()), event
+        finally:
+            with self._guard:
+                if self._captures.get(session_id) is event:
+                    del self._captures[session_id]
+
     def forget(self, session_id: str) -> None:
         """Release in-memory response/context when a session ends or expires."""
         with self._guard:
+            if capture := self._captures.pop(session_id, None):
+                capture.set()
             if event := self._events.pop(session_id, None):
                 event.set()
             self._turns.pop(session_id, None)
@@ -186,6 +217,8 @@ class ShoppingApplication:
 
     def cancel(self, session_id: str) -> Response:
         with self._guard:
+            if capture := self._captures.pop(session_id, None):
+                capture.set()
             if event := self._events.get(session_id):
                 event.set()
             self._turns.pop(session_id, None)
@@ -203,12 +236,22 @@ class ShoppingApplication:
             return self.cancel(session_id)
         if control in ("repeat", "repeat that", "/repeat"):
             return self.repeat(session_id)
+        listing = self.sessions.current_list(session_id)
         turn = self.begin(session_id)
-        return self.final(session_id, Transcript(TranscriptKind.FINAL, text, turn))
+        return self.final(
+            session_id, Transcript(TranscriptKind.FINAL, text, turn), list_id=listing
+        )
 
     def confirmed_receipt(
-        self, session_id: str, turn_id: str, receipt: Receipt
+        self, session_id: str, turn_id: str, receipt: Receipt, *, operation_id=None
     ) -> Response:
+        if (
+            not isinstance(receipt, Receipt)
+            or receipt.session_id != session_id
+            or receipt.turn_id != turn_id
+            or (operation_id is not None and receipt.operation_id != operation_id)
+        ):
+            raise OutcomeUnknown()
         text = (
             f"Added {receipt.added_quantity} of {display_text(receipt.product_name)} to your local cart for "
             f"{money_text(receipt.line_price_minor, receipt.currency)}. "
@@ -226,7 +269,7 @@ class ShoppingApplication:
         )
 
     def instruction(
-        self, session_id: str, request_id: str, turn_id: str, text: str
+        self, session_id: str, request_id: str, turn_id: str, text: str, *, list_id=None
     ) -> Response:
         """Handle one browser instruction, keeping its identity across lost replies.
 
@@ -237,7 +280,7 @@ class ShoppingApplication:
 
         try:
             fresh, record = self.requests.register(
-                session_id, request_id, turn_id, text
+                session_id, request_id, turn_id, text, list_id=list_id
             )
         except RequestTurnCancelled:
             return Response("cancelled", "", session_id, turn_id)
@@ -247,13 +290,14 @@ class ShoppingApplication:
             session_id,
             Transcript(TranscriptKind.FINAL, text, turn_id),
             operation_id=str(record["operation_id"]),
+            list_id=list_id,
         )
         if result.code not in UNVERIFIED_INSTRUCTIONS:
             self.requests.finish(session_id, request_id, result)
         return result
 
     def instruction_status(
-        self, session_id: str, request_id: str, *, cancel=False
+        self, session_id: str, request_id: str, *, cancel=False, turn_id=None
     ) -> Response:
         """Recover presentation from a receipt; status lookup never adds an item."""
         from voicecart.request_recovery import decode_response
@@ -261,7 +305,10 @@ class ShoppingApplication:
         record = self.requests.lookup(session_id, request_id)
         if record is None:
             if cancel:
-                self.cancel(session_id)
+                if turn_id is None:
+                    self.cancel(session_id)
+                else:
+                    self.sessions.cancel_turn(session_id, turn_id)
                 return Response(
                     "cancelled",
                     "The instruction was stopped before it was accepted.",
@@ -281,21 +328,27 @@ class ShoppingApplication:
             and record["response"]["code"] not in UNVERIFIED_INSTRUCTIONS
         ):
             return decode_response(record["response"])
-        if cancel:
+        original_turn = str(record["turn_id"])
+        operation_id = str(record["operation_id"])
+        expired = record["created_at"] + REQUEST_LEASE <= datetime.now(UTC)
+        if cancel or expired:
             # The same session lock used by cart writes fences an unfinished
             # command before we decide whether it committed or was cancelled.
-            self.cancel(session_id)
-        receipt = self.cart.read_receipt(session_id, str(record["operation_id"]))
+            self.sessions.cancel_turn(session_id, original_turn)
+            self.cancellation_event(session_id, original_turn).set()
+        receipt = self.cart.read_receipt(session_id, operation_id)
         if receipt is not None:
-            result = self.confirmed_receipt(session_id, receipt.turn_id, receipt)
+            result = self.confirmed_receipt(
+                session_id, receipt.turn_id, receipt, operation_id=operation_id
+            )
             self.requests.finish(session_id, request_id, result)
             return result
-        if cancel:
+        if (cancel or expired) and isinstance(self.cart, CartService):
             result = Response(
-                "cancelled",
-                "The original instruction was stopped; no add from this request committed.",
+                "cancelled" if cancel else "interrupted",
+                "The original instruction ended without a committed add. You can start a new request.",
                 session_id,
-                str(record["turn_id"]),
+                original_turn,
             )
             self.requests.finish(session_id, request_id, result)
             return result
@@ -303,8 +356,8 @@ class ShoppingApplication:
             "request_pending",
             "The original instruction is still unverified. Check the same request or stop it before a new instruction.",
             session_id,
-            str(record["turn_id"]),
-            operation_id=str(record["operation_id"]),
+            original_turn,
+            operation_id=operation_id,
         )
 
     def retry(self, session_id: str, operation_id: str) -> Response:
@@ -336,7 +389,13 @@ class ShoppingApplication:
 
     @timed("application.add")
     def _add(
-        self, session_id: str, turn_id: str, intent: Intent, operation_id=None
+        self,
+        session_id: str,
+        turn_id: str,
+        intent: Intent,
+        operation_id=None,
+        *,
+        list_id=None,
     ) -> Response:
         pending = self.cart.pending(session_id)
         if pending:
@@ -355,7 +414,11 @@ class ShoppingApplication:
             else HardConstraints("INR", quantity=intent.quantity)
         )
         if intent.ordinal is not None:
-            offer = self.sessions.resolve(session_id, intent.ordinal)
+            if list_id is None:
+                raise SessionError(
+                    "An acknowledged list is required for a numbered add"
+                )
+            offer = self.sessions.resolve(session_id, intent.ordinal, list_id=list_id)
             if intent.constraints is None and intent.search is None:
                 constraints = HardConstraints(offer.currency, quantity=intent.quantity)
             command = AddCommand(
@@ -367,6 +430,7 @@ class ShoppingApplication:
                 offer.variant_id,
                 offer.catalogue_revision,
                 offer.unit_price_minor,
+                expected_list_id=list_id,
             )
         elif (
             intent.search is not None
@@ -418,7 +482,11 @@ class ShoppingApplication:
         try:
             receipt = self.cart.add(command, cancelled=cancelled)
             try:
-                return self.confirmed_receipt(session_id, turn_id, receipt)
+                return self.confirmed_receipt(
+                    session_id, turn_id, receipt, operation_id=command.operation_id
+                )
+            except OutcomeUnknown:
+                raise
             except (ValueError, TypeError):
                 return self.remember(
                     Response(
@@ -499,7 +567,12 @@ class ShoppingApplication:
 
     @timed("application.final")
     def final(
-        self, session_id: str, transcript: Transcript, *, operation_id=None
+        self,
+        session_id: str,
+        transcript: Transcript,
+        *,
+        operation_id=None,
+        list_id=None,
     ) -> Response:
         turn_id = transcript.turn_id
         try:
@@ -549,6 +622,10 @@ class ShoppingApplication:
                     "Catalogue prices and availability have expired. Refresh the source before an add can be verified.",
                 )
             intent = numbered_add(transcript.text)
+            vocabulary = None
+            if intent is None and self.demo_grammar:
+                vocabulary = self.source.vocabulary()
+                intent = structured_demo_search(transcript.text, vocabulary)
             if intent is None:
                 if self.interpreter is None:
                     return self.error(
@@ -558,7 +635,8 @@ class ShoppingApplication:
                         "Local language inference is not configured. Set a verified local model and digest before using natural-language shopping.",
                     )
                 intent = self.interpreter.interpret(
-                    transcript.text, self.source.vocabulary()
+                    transcript.text,
+                    vocabulary if vocabulary is not None else self.source.vocabulary(),
                 )
             if not self.sessions.is_active(session_id, turn_id):
                 return Response("cancelled", "", session_id, turn_id)
@@ -574,7 +652,9 @@ class ShoppingApplication:
             if intent.kind == "repeat":
                 return self.repeat(session_id)
             if intent.explicit_add:
-                return self._add(session_id, turn_id, intent, operation_id)
+                return self._add(
+                    session_id, turn_id, intent, operation_id, list_id=list_id
+                )
             if intent.search is None:
                 raise InterpretationError("What product should I search for?")
             return self.present(session_id, turn_id, intent.search)

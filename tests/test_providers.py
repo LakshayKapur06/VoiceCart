@@ -20,7 +20,7 @@ from voicecart.composition import components
 from voicecart.contracts import StageProviders, ValidatedIntentProvider
 from voicecart.local_http import LocalServiceError
 from voicecart.nlu import InterpretationError
-from voicecart.policy import FallbackInterpreter, turn_deadline
+from voicecart.policy import FallbackInterpreter, remaining, turn_deadline
 from voicecart.settings import Settings
 
 
@@ -201,6 +201,21 @@ class ProviderContracts(unittest.TestCase):
         local.interpret.assert_called_once()
         with turn_deadline(0), self.assertRaises(TimeoutError):
             provider.interpret("expired", {})
+
+    def test_hybrid_intent_reserves_time_for_its_local_fallback(self):
+        primary, local = Mock(), Mock()
+        samples = []
+
+        def timeout(*args):
+            samples.append(remaining())
+            raise TimeoutError("TEST primary timeout")
+
+        primary.interpret.side_effect = timeout
+        local.interpret.side_effect = lambda *args: samples.append(remaining())
+        with turn_deadline(4):
+            FallbackInterpreter(primary, local).interpret("find backpack", VOCAB)
+        self.assertLessEqual(samples[0], 2)
+        self.assertGreater(samples[1], 3)
 
     def test_core_local_ignores_cloud_keys_and_accepts_independent_overrides(self):
         interpreter, encoder, catalogue, source, recognizer, synthesizer = (

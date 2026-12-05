@@ -92,6 +92,31 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             parse_import(raw or fabricated_document()), encoder=encoder
         )
 
+    def test_staged_import_keeps_unchanged_rows_and_allows_sku_reassignment(self):
+        prior = self.database.inspect()["revision"]
+        raw = fabricated_document("stage-a", prior)
+        self.database.publish(parse_import(raw))
+        with self.database.connect() as connection:
+            original = connection.execute(
+                "SELECT xmin::text AS version FROM products WHERE product_id='p-best'"
+            ).fetchone()["version"]
+        raw["revision"] = "stage-b"
+        raw["previous_revision"] = "stage-a"
+        a, b = raw["variants"][:2]
+        a["sku"], b["sku"] = b["sku"], a["sku"]
+        self.database.publish(parse_import(raw))
+        with self.database.connect() as connection:
+            current = connection.execute(
+                "SELECT xmin::text AS version FROM products WHERE product_id='p-best'"
+            ).fetchone()["version"]
+            rows = {
+                row["variant_id"]: row["sku"]
+                for row in connection.execute("SELECT variant_id,sku FROM variants")
+            }
+        self.assertEqual(original, current)
+        self.assertEqual(rows[a["variant_id"]], a["sku"])
+        self.assertEqual(rows[b["variant_id"]], b["sku"])
+
     def test_migrations_idempotent_empty_and_startup_inserts_no_products(self):
         self.assertEqual(self.database.migrate(), [])
         self.database.check_ready()

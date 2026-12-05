@@ -58,7 +58,12 @@ class PostgresCatalogue:
         self, request: SearchRequest, *, ranking_policy: RankingPolicy | None = None
     ) -> SearchResult:
         if request.route is not RetrievalRoute.DISCOVERY:
-            return self.database.snapshot().catalogue.search(
+            category = (
+                request.constraints.category
+                if request.route is RetrievalRoute.STRUCTURED
+                else None
+            )
+            return self.database.snapshot(category=category).catalogue.search(
                 request, ranking_policy=ranking_policy
             )
         terms = query_terms(request.semantic_query or "")
@@ -89,21 +94,29 @@ class PostgresCatalogue:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            snapshot = self.database.snapshot_in(connection)
+            # Keep null categories for UNKNOWN evidence and let the domain
+            # qualification rules decide every fact that remains in scope.
+            snapshot = self.database.snapshot_in(
+                connection, category=request.constraints.category
+            )
             structured = snapshot.catalogue.search(
                 replace(request, route=RetrievalRoute.STRUCTURED, semantic_query=None)
             )
+            qualified_ids = [
+                str(item.variant.variant_id) for item in structured.matches
+            ]
             lexical = {
                 row["variant_id"]: float(row["score"])
                 for row in connection.execute(
-                    "SELECT variant_id,ts_rank_cd(lexical_document,plainto_tsquery('simple',%s)) AS score FROM variant_search",
-                    (" ".join(sorted(terms)),),
+                    "SELECT variant_id,ts_rank_cd(lexical_document,plainto_tsquery('simple',%s)) AS score FROM variant_search WHERE variant_id=ANY(%s::text[])",
+                    (" ".join(sorted(terms)), qualified_ids),
                 )
             }
             documents = {
                 row["variant_id"]: row["document"]
                 for row in connection.execute(
-                    "SELECT variant_id,document FROM variant_search"
+                    "SELECT variant_id,document FROM variant_search WHERE variant_id=ANY(%s::text[])",
+                    (qualified_ids,),
                 )
             }
             dense = {}
@@ -114,10 +127,11 @@ class PostgresCatalogue:
                     dense = {
                         row["variant_id"]: float(row["similarity"])
                         for row in connection.execute(
-                            "SELECT variant_id,1-(embedding <=> %s::vector) AS similarity FROM variant_search WHERE generation=%s",
+                            "SELECT variant_id,1-(embedding <=> %s::vector) AS similarity FROM variant_search WHERE generation=%s AND variant_id=ANY(%s::text[])",
                             (
                                 vector_literal(vector),
                                 self.encoder.spec.generation,
+                                qualified_ids,
                             ),
                         )
                     }

@@ -31,7 +31,16 @@ def authorized(handler, tenant, *, scope="admin"):
         ):
             return
         raise AccessDenied("Invalid merchant credential")
-    web.auth.from_cookie(handler.headers.get("Cookie"), tenant, "admin")
+    identity = web.auth.from_cookie(handler.headers.get("Cookie"), tenant, "admin")
+    with web.apps[tenant].database.connect() as connection:
+        if (
+            connection.execute(
+                "SELECT 1 FROM admin_sessions WHERE admin_id=%s AND expires_at>clock_timestamp() AND credential_hash=%s",
+                (identity, web.merchants[tenant].admin_hash),
+            ).fetchone()
+            is None
+        ):
+            raise AccessDenied("Admin session is revoked or expired")
 
 
 def export_catalogue(database):
@@ -76,9 +85,7 @@ def admin(handler, tenant, resource):
     web = handler.server.application
     app = web.apps[tenant]
     if resource == "login" and handler.command == "POST":
-        if not web.limiter.allow(
-            (handler.client_address[0], tenant, "admin-login"), 10
-        ):
+        if not web.limiter.allow((handler.principal_ip, tenant, "admin-login"), 10):
             return handler.reply(429, {"error": "Authentication rate limit"})
         token = handler.body().get("token")
         if (
@@ -90,18 +97,33 @@ def admin(handler, tenant, resource):
             )
         ):
             raise AccessDenied("Invalid administrator credential")
+        identity = str(uuid.uuid4())
+        with app.database.connect() as connection:
+            connection.execute(
+                "INSERT INTO admin_sessions(admin_id,credential_hash,expires_at) VALUES (%s,%s,clock_timestamp()+interval '30 minutes')",
+                (identity, web.merchants[tenant].admin_hash),
+            )
         return handler.reply(
             200,
             {"authenticated": True, "merchant": tenant},
-            headers=cookie(handler, tenant, "admin", str(uuid.uuid4()), 1800),
+            headers=cookie(handler, tenant, "admin", identity, 1800),
         )
     if resource == "logout" and handler.command == "POST":
+        try:
+            logout_identity = web.auth.from_cookie(
+                handler.headers.get("Cookie"), tenant, "admin"
+            )
+        except AccessDenied:
+            logout_identity = None
+        if logout_identity is not None:
+            with app.database.connect() as connection:
+                connection.execute(
+                    "DELETE FROM admin_sessions WHERE admin_id=%s", (logout_identity,)
+                )
         return handler.reply(
             200,
             {"authenticated": False},
-            headers={
-                "Set-Cookie": f"vca_{tenant}=; Path=/api/{tenant}/; HttpOnly; SameSite=Strict; Max-Age=0"
-            },
+            headers=cookie(handler, tenant, "admin", "", 0),
         )
     authorized(handler, tenant)
     if resource == "catalogue" and handler.command == "POST":

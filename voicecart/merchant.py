@@ -47,6 +47,7 @@ class MerchantAdapter(Protocol):
     ) -> dict: ...
     def cart(self, session_id: str) -> dict: ...
     def operation(self, session_id: str, operation_id: str) -> dict: ...
+    def operations(self, session_id: str) -> list[dict]: ...
 
 
 class LocalMerchantAdapter:
@@ -163,6 +164,31 @@ class LocalMerchantAdapter:
 
     def cart(self, session_id):
         return self.management.overview(session_id)
+
+    def operations(self, session_id):
+        with self.database.connect() as connection:
+            self.application.sessions.require(connection, session_id)
+            return list(
+                connection.execute(
+                    "SELECT operation_id,status,created_at FROM commands WHERE session_id=%s UNION ALL SELECT operation_id,'committed',committed_at AS created_at FROM cart_adjustments WHERE session_id=%s ORDER BY created_at DESC LIMIT 10",
+                    (session_id, session_id),
+                )
+            )
+
+    def merchant_operation(self, session_id, operation_id):
+        uuid_text(session_id)
+        uuid_text(operation_id)
+        with self.database.connect() as connection:
+            archived = connection.execute(
+                "SELECT receipt FROM merchant_operation_receipts WHERE session_id=%s AND operation_id=%s AND expires_at>clock_timestamp()",
+                (session_id, operation_id),
+            ).fetchone()
+        if archived is not None:
+            receipt = archived["receipt"]
+            if receipt.get("kind") == "set_quantity":
+                return receipt
+            return {"status": "committed", "receipt": asdict(Receipt.from_row(receipt))}
+        return self.operation(session_id, operation_id)
 
     def operation(self, session_id, operation_id):
         receipt = self.management.receipt(session_id, operation_id)

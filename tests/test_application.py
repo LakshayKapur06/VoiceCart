@@ -106,13 +106,18 @@ class ApplicationSystemTests(unittest.TestCase):
         ):
             turn = self.app.begin(self.session)
             request = str(uuid.uuid4())
-            added = self.app.instruction(self.session, request, turn, phrase)
+            added = self.app.instruction(
+                self.session, request, turn, phrase, list_id=result.listing.list_id
+            )
             self.assertEqual(added.code, "added")
             self.assertEqual(
                 added.receipt.variant_id, result.listing.offers[index].variant_id
             )
             self.assertEqual(
-                self.app.instruction(self.session, request, turn, phrase), added
+                self.app.instruction(
+                    self.session, request, turn, phrase, list_id=result.listing.list_id
+                ),
+                added,
             )
         self.assertEqual(self.interpreter.calls, calls)
         self.assertEqual(
@@ -121,6 +126,32 @@ class ApplicationSystemTests(unittest.TestCase):
         )
         invalid = self.app.text(self.session, "Add the tenth product to the cart.")
         self.assertEqual(invalid.code, "reference_unavailable")
+
+    def test_ordinal_rejects_another_views_list_and_requires_a_reference(self):
+        import uuid
+
+        first = self.app.text(self.session, "find backpack").listing
+        self.assertTrue(
+            self.app.sessions.mark_presented(self.session, first.list_id, first.turn_id)
+        )
+        second = self.app.text(self.session, "find backpack").listing
+        self.assertTrue(
+            self.app.sessions.mark_presented(
+                self.session, second.list_id, second.turn_id
+            )
+        )
+        self.assertNotEqual(first.list_id, second.list_id)
+        for list_id in (None, first.list_id, second.list_id):
+            turn = self.app.begin(self.session)
+            result = self.app.instruction(
+                self.session, str(uuid.uuid4()), turn, "Add second", list_id=list_id
+            )
+            if list_id != second.list_id:
+                self.assertEqual(result.code, "reference_unavailable")
+                self.assertEqual(self.app.cart.items(self.session), {})
+            else:
+                self.assertEqual(result.receipt.variant_id, second.offers[1].variant_id)
+                self.assertEqual(result.receipt.added_quantity, 1)
 
     def test_duplicate_final_is_claimed_once_in_persistent_session(self):
         turn = self.app.begin(self.session)

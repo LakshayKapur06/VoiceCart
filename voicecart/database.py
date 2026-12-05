@@ -169,6 +169,28 @@ class Database:
                     "pgvector extension is unavailable; run explicit migrations"
                 )
 
+    def check_merchant_runtime(self) -> None:
+        host = self._config["host"]
+        try:
+            local = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            local = host == "localhost" or host.startswith("/")
+        if not local and self._config.get("sslmode") != "verify-full":
+            raise DatabaseUnavailable("Remote merchant PostgreSQL needs verified TLS")
+        with self.connect() as connection:
+            eligible = connection.execute(
+                """SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
+                       AND NOT has_schema_privilege(current_user,'public','CREATE')
+                       AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                                       WHERE n.nspname='public' AND c.relname='catalogue_state'
+                                       AND pg_has_role(current_user,c.relowner,'MEMBER')) AS allowed
+                   FROM pg_roles WHERE rolname=current_user"""
+            ).fetchone()
+            if not eligible or not eligible["allowed"]:
+                raise DatabaseUnavailable(
+                    "Merchant runtime needs a dedicated non-owner database role"
+                )
+
     @timed("database.inspect")
     def inspect(self) -> dict:
         with self.connect() as connection:
@@ -191,7 +213,9 @@ class Database:
             ).fetchone()["n"]
             return state
 
-    def snapshot_in(self, connection, *, variant_ids=None, product_id=None) -> Snapshot:
+    def snapshot_in(
+        self, connection, *, variant_ids=None, product_id=None, category=None
+    ) -> Snapshot:
         """Read one consistent catalogue view, optionally limited to exact IDs.
 
         Full search/minimum proofs use the complete view. Cart lines and direct
@@ -210,15 +234,22 @@ class Database:
             for product in (
                 Product(**row)
                 for row in connection.execute(
-                    "SELECT * FROM products WHERE (%s::text IS NULL OR product_id=%s) AND (%s::text[] IS NULL OR product_id IN (SELECT product_id FROM variants WHERE variant_id=ANY(%s::text[])))",
-                    (product_id, product_id, variant_ids, variant_ids),
+                    "SELECT * FROM products WHERE (%s::text IS NULL OR product_id=%s) AND (%s::text IS NULL OR category IS NULL OR category=%s) AND (%s::text[] IS NULL OR product_id IN (SELECT product_id FROM variants WHERE variant_id=ANY(%s::text[])))",
+                    (
+                        product_id,
+                        product_id,
+                        category,
+                        category,
+                        variant_ids,
+                        variant_ids,
+                    ),
                 )
             )
         }
         variants = []
         for row in connection.execute(
-            "SELECT to_jsonb(p) AS product,to_jsonb(v) AS variant FROM variants v JOIN products p USING(product_id) WHERE (%s::text IS NULL OR p.product_id=%s) AND (%s::text[] IS NULL OR v.variant_id=ANY(%s::text[])) ORDER BY v.variant_id",
-            (product_id, product_id, variant_ids, variant_ids),
+            "SELECT to_jsonb(p) AS product,to_jsonb(v) AS variant FROM variants v JOIN products p USING(product_id) WHERE (%s::text IS NULL OR p.product_id=%s) AND (%s::text IS NULL OR p.category IS NULL OR p.category=%s) AND (%s::text[] IS NULL OR v.variant_id=ANY(%s::text[])) ORDER BY v.variant_id",
+            (product_id, product_id, category, category, variant_ids, variant_ids),
         ):
             product = Product(**row["product"])
             products[product.product_id] = product
@@ -248,13 +279,16 @@ class Database:
         return Snapshot(state, catalogue, items)
 
     @timed("database.snapshot")
-    def snapshot(self, *, variant_ids=None, product_id=None) -> Snapshot:
+    def snapshot(self, *, variant_ids=None, product_id=None, category=None) -> Snapshot:
         with self.connect() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
             return self.snapshot_in(
-                connection, variant_ids=variant_ids, product_id=product_id
+                connection,
+                variant_ids=variant_ids,
+                product_id=product_id,
+                category=category,
             )
 
     @timed("database.vocabulary")
@@ -305,31 +339,67 @@ class Database:
             search_document(parents[variant.product_id], variant)
             for variant in bundle.variants
         ]
-        vectors: list[tuple[float, ...] | None] = [None] * len(documents)
-        if encoder is not None:
-            for offset in range(0, len(documents), 32):
-                vectors[offset : offset + 32] = encoder.encode(
-                    documents[offset : offset + 32]
-                )
+        hashes = [content_hash(document) for document in documents]
+        vectors: list[str | None] = [None] * len(documents)
         generation = encoder.spec.generation if encoder else None
         dimensions = encoder.spec.dimensions if encoder else None
-        # Model work is complete before any write locks or transaction starts.
         with self.connect() as connection:
-            state = connection.execute(
-                "SELECT revision FROM catalogue_state WHERE singleton=true FOR UPDATE"
-            ).fetchone()
-            if state["revision"] != bundle.previous_revision:
+            connection.execute(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            )
+            revision = connection.execute(
+                "SELECT revision FROM catalogue_state WHERE singleton=true"
+            ).fetchone()["revision"]
+            if revision != bundle.previous_revision:
                 raise PublicationConflict(
                     "Publication revision changed; validate a new full snapshot"
                 )
-            if bundle.valid_until <= datetime.now(UTC):
-                raise PublicationConflict("Catalogue source expired during preparation")
-            connection.execute("DELETE FROM variant_search")
-            connection.execute("DELETE FROM variants")
-            connection.execute("DELETE FROM products")
+            # Reuse an unchanged variant's validated vector in the same encoder
+            # generation. The final revision check still protects publication.
+            reusable = (
+                {
+                    row["variant_id"]: (row["content_hash"], row["embedding"])
+                    for row in connection.execute(
+                        "SELECT variant_id,content_hash,embedding::text AS embedding FROM variant_search WHERE generation=%s AND embedding IS NOT NULL",
+                        (generation,),
+                    )
+                }
+                if encoder is not None
+                else {}
+            )
+        if encoder is not None:
+            missing = []
+            for index, variant in enumerate(bundle.variants):
+                existing = reusable.get(variant.variant_id)
+                if existing is not None and existing[0] == hashes[index]:
+                    vectors[index] = existing[1]
+                else:
+                    missing.append(index)
+            for offset in range(0, len(missing), 32):
+                batch = missing[offset : offset + 32]
+                for index, vector in zip(
+                    batch, encoder.encode([documents[i] for i in batch]), strict=True
+                ):
+                    vectors[index] = vector_literal(vector)
+        # Model work is complete before any write locks or transaction starts.
+        with self.connect() as connection:
+            # The staging tables belong to this connection. Load them before
+            # taking the publication lock so normal cart reads can continue.
+            connection.execute(
+                "CREATE TEMP TABLE staged_products (LIKE products) ON COMMIT DROP"
+            )
+            connection.execute(
+                "CREATE TEMP TABLE staged_variants (LIKE variants) ON COMMIT DROP"
+            )
+            connection.execute(
+                "CREATE TEMP TABLE staged_search (LIKE variant_search) ON COMMIT DROP"
+            )
+            connection.execute(
+                "CREATE TEMP TABLE staged_metadata (LIKE product_metadata) ON COMMIT DROP"
+            )
             with connection.cursor() as cursor:
                 cursor.executemany(
-                    "INSERT INTO products(product_id,name,category,model_number,description,active) VALUES (%s,%s,%s,%s,%s,%s)",
+                    "INSERT INTO staged_products(product_id,name,category,model_number,description,active) VALUES (%s,%s,%s,%s,%s,%s)",
                     [
                         (
                             p.product_id,
@@ -343,7 +413,7 @@ class Database:
                     ],
                 )
                 cursor.executemany(
-                    "INSERT INTO variants(variant_id,product_id,sku,colour,size,price_minor,currency,available,stock_quantity,price_freshness,active) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    "INSERT INTO staged_variants(variant_id,product_id,sku,colour,size,price_minor,currency,available,stock_quantity,price_freshness,active) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     [
                         (
                             v.variant_id,
@@ -362,25 +432,63 @@ class Database:
                     ],
                 )
                 cursor.executemany(
-                    "INSERT INTO variant_search(variant_id,generation,content_hash,document,embedding) VALUES (%s,%s,%s,%s,%s::vector)",
+                    "INSERT INTO staged_search(variant_id,generation,content_hash,document,embedding) VALUES (%s,%s,%s,%s,%s::vector)",
                     [
                         (
                             v.variant_id,
                             generation,
-                            content_hash(document),
+                            digest,
                             document,
-                            vector_literal(vector) if vector is not None else None,
+                            vector,
                         )
-                        for v, document, vector in zip(
-                            bundle.variants, documents, vectors, strict=True
+                        for v, digest, document, vector in zip(
+                            bundle.variants, hashes, documents, vectors, strict=True
                         )
                     ],
                 )
-            with connection.cursor() as cursor:
                 cursor.executemany(
-                    "INSERT INTO product_metadata(product_id,payload) VALUES (%s,%s)",
+                    "INSERT INTO staged_metadata(product_id,payload) VALUES (%s,%s)",
                     [(key, Jsonb(value)) for key, value in bundle.metadata.items()],
                 )
+            state = connection.execute(
+                "SELECT revision FROM catalogue_state WHERE singleton=true FOR UPDATE"
+            ).fetchone()
+            if state["revision"] != bundle.previous_revision:
+                raise PublicationConflict(
+                    "Publication revision changed; validate a new full snapshot"
+                )
+            if bundle.valid_until <= datetime.now(UTC):
+                raise PublicationConflict("Catalogue source expired during preparation")
+
+            connection.execute("""INSERT INTO products SELECT * FROM staged_products
+                ON CONFLICT(product_id) DO UPDATE SET (name,category,model_number,description,active)=
+                    (excluded.name,excluded.category,excluded.model_number,excluded.description,excluded.active)
+                WHERE products IS DISTINCT FROM excluded""")
+            connection.execute(
+                "DELETE FROM variants v WHERE NOT EXISTS (SELECT 1 FROM staged_variants s WHERE s.variant_id=v.variant_id)"
+            )
+            # Release changed unique SKUs before assigning new ones, including swaps.
+            connection.execute(
+                "UPDATE variants v SET sku=NULL FROM staged_variants s WHERE v.variant_id=s.variant_id AND v.sku IS NOT NULL AND v.sku IS DISTINCT FROM s.sku"
+            )
+            connection.execute("""INSERT INTO variants SELECT * FROM staged_variants
+                ON CONFLICT(variant_id) DO UPDATE SET (product_id,sku,colour,size,price_minor,currency,available,stock_quantity,price_freshness,active)=
+                    (excluded.product_id,excluded.sku,excluded.colour,excluded.size,excluded.price_minor,excluded.currency,excluded.available,excluded.stock_quantity,excluded.price_freshness,excluded.active)
+                WHERE variants IS DISTINCT FROM excluded""")
+            connection.execute(
+                "DELETE FROM products p WHERE NOT EXISTS (SELECT 1 FROM staged_products s WHERE s.product_id=p.product_id)"
+            )
+            connection.execute("""INSERT INTO variant_search(variant_id,generation,content_hash,document,embedding)
+                SELECT variant_id,generation,content_hash,document,embedding FROM staged_search
+                ON CONFLICT(variant_id) DO UPDATE SET (generation,content_hash,document,embedding)=
+                    (excluded.generation,excluded.content_hash,excluded.document,excluded.embedding)
+                WHERE variant_search IS DISTINCT FROM excluded""")
+            connection.execute(
+                "DELETE FROM product_metadata m WHERE NOT EXISTS (SELECT 1 FROM staged_metadata s WHERE s.product_id=m.product_id)"
+            )
+            connection.execute("""INSERT INTO product_metadata SELECT * FROM staged_metadata
+                ON CONFLICT(product_id) DO UPDATE SET payload=excluded.payload
+                WHERE product_metadata.payload IS DISTINCT FROM excluded.payload""")
             connection.execute(
                 "INSERT INTO import_history(revision,source,product_count,variant_count) VALUES (%s,%s,%s,%s)",
                 (

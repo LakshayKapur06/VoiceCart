@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -27,6 +28,31 @@ from voicecart.merchant import LocalMerchantAdapter
 from voicecart.sessions import SessionError
 from voicecart.settings import Settings
 from voicecart.telemetry import measurements
+
+ASSISTANT_OUTCOMES = frozenset(
+    {
+        "added",
+        "results",
+        "clarify",
+        "reference_unavailable",
+        "catalogue_stale",
+        "catalogue_not_populated",
+        "catalogue_updating",
+        "inference_unavailable",
+        "model_unconfigured",
+        "interrupted",
+        "request_pending",
+        "outcome_pending",
+        "outcome_unknown",
+        "cancelled",
+        "busy",
+        "database_unavailable",
+        "add_rejected",
+        "response_error",
+        "no_speech",
+        "nothing_to_repeat",
+    }
+)
 
 
 @dataclass
@@ -64,6 +90,11 @@ class WebApplication:
             raise ValueError("Expanded demo needs its own test merchant")
         self.demo_store = demo_store
         self.environment = environment
+        self.proxy_ips = frozenset(
+            ipaddress.ip_address(value.strip())
+            for value in os.environ.get("VOICECART_TRUSTED_PROXY_IPS", "").split(",")
+            if value.strip()
+        )
         self.telemetry_failures = 0
         self.auth = Capabilities(secret)
         self.limiter = RateLimiter()
@@ -81,6 +112,25 @@ class WebApplication:
         if not 1 <= len(merchants) <= 16:
             raise ValueError("Configure 1–16 explicitly isolated merchants")
         used = set()
+        used_credentials = set()
+        if environment == "merchant":
+            origin = urlsplit(os.environ.get("VOICECART_PUBLIC_ORIGIN", ""))
+            if (
+                origin.scheme != "https"
+                or not origin.hostname
+                or origin.username
+                or origin.password
+                or origin.path
+                or origin.query
+                or origin.fragment
+            ):
+                raise ValueError(
+                    "Merchant mode requires a canonical HTTPS public origin"
+                )
+            if not self.proxy_ips:
+                raise ValueError(
+                    "Merchant mode requires an explicitly trusted ingress proxy"
+                )
         for name, merchant in merchants.items():
             tenant_id(name)
             require_currency(merchant.currency)
@@ -93,6 +143,13 @@ class WebApplication:
                 or any(c not in "0123456789abcdef" for c in merchant.integration_hash)
             ):
                 raise ValueError("Invalid integration credential hash")
+            for credential in (merchant.admin_hash, merchant.integration_hash):
+                if credential is not None:
+                    if credential in used_credentials:
+                        raise ValueError(
+                            "Use a unique credential for each tenant and role"
+                        )
+                    used_credentials.add(credential)
             database, encoder, app = components(
                 merchant.settings, (providers or {}).get(name)
             )
@@ -102,10 +159,18 @@ class WebApplication:
                 raise ValueError("Each merchant requires a separate database")
             used.add(identity)
             database.check_ready()
+            if environment == "merchant":
+                database.check_merchant_runtime()
             self.apps[name] = app
-            if app.providers.cart is not None and app.providers.merchant is None:
+            if (app.providers.cart is None) != (app.providers.merchant is None):
                 raise ValueError(
-                    "Custom cart authority needs a matching merchant adapter for web routes"
+                    "Configure both the cart stage and its matching merchant adapter"
+                )
+            if app.providers.merchant is not None and not callable(
+                getattr(app.providers.merchant, "operations", None)
+            ):
+                raise ValueError(
+                    "A merchant adapter must provide authoritative operation history"
                 )
             self.adapters[name] = app.providers.merchant or LocalMerchantAdapter(app)
             if app.providers.recognizer is not None:
@@ -163,13 +228,20 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address, application):
         self.application = application
         self.slots = threading.BoundedSemaphore(24)
+        self.merchant_work = threading.BoundedSemaphore(18)
         self.next_cleanup = time.monotonic() + 60
+        self.cleanup_worker: threading.Thread | None = None
         super().__init__(address, Handler)
 
     def service_actions(self):
         if time.monotonic() < self.next_cleanup:
             return
         self.next_cleanup = time.monotonic() + 60
+        if self.cleanup_worker is None or not self.cleanup_worker.is_alive():
+            self.cleanup_worker = threading.Thread(target=self._cleanup, daemon=True)
+            self.cleanup_worker.start()
+
+    def _cleanup(self):
         for app in self.application.apps.values():
             try:
                 app.sessions.cleanup_expired()
@@ -222,6 +294,15 @@ class Handler(BaseHTTPRequestHandler):
         # No raw paths, transcripts, authorization headers or user content.
         return
 
+    def request_ip(self):
+        peer = ipaddress.ip_address(self.client_address[0])
+        if self.server.application.environment != "merchant":
+            return str(peer)
+        addresses = self.headers.get_all("X-VoiceCart-Client-IP", [])
+        if peer not in self.server.application.proxy_ips or len(addresses) != 1:
+            raise AccessDenied("Use configured merchant ingress")
+        return str(ipaddress.ip_address(addresses[0]))
+
     def reply(
         self,
         status,
@@ -246,12 +327,23 @@ class Handler(BaseHTTPRequestHandler):
             else json.dumps(precise(payload), default=str, allow_nan=False).encode()
         )
         self.response_status = status
+        if (
+            isinstance(payload, dict)
+            and isinstance(payload.get("code"), str)
+            and payload["code"] in ASSISTANT_OUTCOMES
+        ):
+            self.application_outcome = payload["code"]
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Permissions-Policy", "microphone=(self), camera=(), geolocation=()"
+        )
+        if self.server.application.environment == "merchant":
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://m.media-amazon.com; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
@@ -337,7 +429,11 @@ class Handler(BaseHTTPRequestHandler):
                                 self.server.application.environment,
                             ).record(
                                 kinds[resource],
-                                str(getattr(self, "response_status", 503)),
+                                getattr(
+                                    self,
+                                    "application_outcome",
+                                    str(getattr(self, "response_status", 503)),
+                                ),
                                 time.perf_counter() - start,
                                 trace.spans,
                             )
@@ -345,7 +441,26 @@ class Handler(BaseHTTPRequestHandler):
                             self.server.application.telemetry_failures += 1
 
     def _handle_request(self):
+        normal_slot = False
         try:
+            self.principal_ip = self.request_ip()
+            parts = urlsplit(self.path).path.strip("/").split("/", 2)
+            resource = parts[-1]
+            recovery = (
+                len(parts) == 3
+                and parts[0] == "api"
+                and resource in ("cancel", "query/status", "cart/retry", "operations")
+            )
+            if self.server.application.environment == "merchant" and not recovery:
+                normal_slot = self.server.merchant_work.acquire(blocking=False)
+                if not normal_slot:
+                    return self.reply(
+                        503,
+                        {
+                            "error": "Service busy. Retry using the original request identity."
+                        },
+                        headers={"Retry-After": "2"},
+                    )
             self._body_bytes = self.capture_body()
             origin = self.headers.get("Origin")
             expected = os.environ.get("VOICECART_PUBLIC_ORIGIN") or "http://" + str(
@@ -366,11 +481,22 @@ class Handler(BaseHTTPRequestHandler):
                 and urlsplit(self.path).path.startswith("/demo-media/")
             )
             limiter = self.server.application.limiter
-            allowed = (
-                limiter.allow((self.client_address[0], "demo-images"), limit=600)
-                if image_request
-                else limiter.allow((self.client_address[0], "all"))
-            )
+            bucket, limit = ("demo-images", 600) if image_request else ("all", 120)
+            if self.server.application.environment == "merchant":
+                if recovery:
+                    bucket = "recovery"
+                elif resource in (
+                    "query",
+                    "transcribe",
+                    "speak",
+                    "transcript/speak",
+                    "results/speak",
+                    "cart/speak",
+                ):
+                    bucket, limit = "inference", 30
+                elif parts[0] != "api":
+                    bucket, limit = "assets", 400
+            allowed = limiter.allow((self.principal_ip, bucket), limit=limit)
             if not allowed:
                 return self.reply(429, {"error": "Rate limit; retry later"})
             return self.route()
@@ -396,6 +522,9 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "Operation unavailable; do not repeat a mutation with a new operation ID"
                 },
             )
+        finally:
+            if normal_slot:
+                self.server.merchant_work.release()
 
     def do_GET(self):
         self.handle_request()

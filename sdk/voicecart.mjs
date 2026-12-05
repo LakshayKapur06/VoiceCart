@@ -1,11 +1,12 @@
 /** A failed write may already have committed. Keep operationId for reconciliation. */
 export class VoiceCartError extends Error {
-    constructor(message, {status, operationId, outcome = 'unknown'} = {}) {
+    constructor(message, {status, operationId, outcome = 'unknown', code} = {}) {
         super(message);
         this.name = 'VoiceCartError';
         this.status = status;
         this.operationId = operationId;
         this.outcome = outcome;
+        this.code = code;
     }
 }
 /** Server-side merchant SDK. Keep every credential in the merchant's BFF. */
@@ -65,7 +66,7 @@ export class VoiceCartMerchantClient {
             }
             const result = JSON.parse(text);
             if (!response.ok) {
-                throw new VoiceCartError(result.error || `VoiceCart HTTP ${response.status}`, {status: response.status, operationId: body?.operation_id, outcome: result.outcome});
+                throw new VoiceCartError(result.error || `VoiceCart HTTP ${response.status}`, {status: response.status, operationId: body?.operation_id, outcome: result.outcome, code: result.code});
             }
             return result;
         } catch (error) {

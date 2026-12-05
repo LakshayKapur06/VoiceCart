@@ -12,6 +12,7 @@ from voicecart.nlu import (
     OllamaInterpreter,
     numbered_add,
     rupees_to_minor,
+    structured_demo_search,
     validate_interpretation,
 )
 
@@ -42,6 +43,22 @@ def extraction(**changes):
 
 
 class InterpretationTests(unittest.TestCase):
+    def test_demo_grammar_handles_known_category_bound_but_never_an_add(self):
+        intent = structured_demo_search("Find backpacks under 2,500 rupees.", VOCAB)
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.search.route, RetrievalRoute.STRUCTURED)
+        self.assertEqual(
+            intent.search.constraints.price_limit.amount.minor_units, 250000
+        )
+        self.assertFalse(intent.explicit_add)
+        for phrase in (
+            "Find backpacks above 2500 rupees",
+            "Find backpacks under 2500 rupees and add it",
+            "Show waterproof backpacks",
+            "Find backpacks under 10 dollars",
+        ):
+            self.assertIsNone(structured_demo_search(phrase, VOCAB), phrase)
+
     def test_structured_and_discovery_scopes_remain_distinct(self):
         result = validate_interpretation(extraction(), "find backpack", VOCAB)
         self.assertEqual(result.search.route, RetrievalRoute.STRUCTURED)

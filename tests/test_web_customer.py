@@ -11,6 +11,7 @@ import uuid
 import wave
 
 from tests.database_support import fabricated_document, isolated_database
+from tests.test_application import ScriptedInterpreter
 from voicecart.cart_management import CartManagement
 from voicecart.ingestion import parse_import
 from voicecart.server import Merchant, Server, WebApplication
@@ -285,6 +286,55 @@ class CustomerHTTPTests(unittest.TestCase):
         self.assertIsNone(offset)
         self.assertIn("Cart lines 13 through 14.", last)
         self.assertIn("Bag 13, price unverified.", last)
+
+    def test_audio_draft_preserves_the_turn_waiting_for_list_acknowledgement(self):
+        from voicecart.audio import Transcript, TranscriptKind
+
+        class ScriptedRecognizer:
+            def transcribe(self, pcm, turn, *, cancelled):
+                return Transcript(TranscriptKind.FINAL, "Add second", turn)
+
+        web = self.server.application
+        self.request("sessions", {})
+        web.apps["local"].interpreter = ScriptedInterpreter()
+        web.recognizers["local"] = ScriptedRecognizer()
+        _, turn = self.request("turns", {})
+        _, result = self.request("query", {**turn, "text": "find backpack"})
+        listing = result["listing"]
+        self.assertIsNotNone(listing)
+        self.assertEqual(self.request("transcribe", {"pcm_base64": "AAAAAA=="})[0], 200)
+        status, response = self.request(
+            "ack", {"list_id": listing["list_id"], "turn_id": listing["turn_id"]}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(response["acknowledged"])
+        self.assertEqual(self.request("cart")[1]["items"], [])
+
+    def test_browse_pagination_requires_stable_revision_and_currency_for_price_sort(
+        self,
+    ):
+        self.request("sessions", {})
+        status, page = self.request("search", {"query": "backpack", "limit": 1})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("search", {"sort": "price-desc"})[0], 400)
+        filters = {
+            "query": "backpack",
+            "limit": 1,
+            "offset": 1,
+            "page_revision": page["revision"],
+            "page_ranking": page["page_ranking"],
+        }
+        next_page = self.request("search", filters)[1]
+        self.assertNotEqual(
+            next_page["items"][0]["variant_id"], page["items"][0]["variant_id"]
+        )
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE catalogue_state SET revision='test-new-page-revision'"
+            )
+        status, changed = self.request("search", filters)
+        self.assertEqual(status, 409)
+        self.assertEqual(changed["code"], "browse_changed")
 
     def test_cancelled_asr_final_cannot_reappear_or_mutate(self):
         from dataclasses import replace

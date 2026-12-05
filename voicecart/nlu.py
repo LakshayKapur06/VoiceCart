@@ -491,6 +491,50 @@ def validate_interpretation(
     )
 
 
+def structured_demo_search(text: str, vocabulary: dict) -> Intent | None:
+    """Handle complete, read-only category requests with one optional INR cap."""
+    match = re.fullmatch(
+        r"(?:please\s+)?(?:find|show(?: me)?|search for)\s+(.+?)\s*[.!?]?",
+        " ".join(text.split()),
+        re.I,
+    )
+    if match is None:
+        return None
+    phrase = match[1]
+    bound = BOUND.search(phrase)
+    category = phrase[: bound.start()].strip() if bound else phrase
+    mapped = vocabulary.get("category", {}).get(category.casefold())
+    if mapped is None:
+        return None
+    if bound and not re.fullmatch(r"\s*(?:rupees?|INR)?", phrase[bound.end() :], re.I):
+        return None
+    raw = dict.fromkeys(SCHEMA["required"])
+    raw.update(
+        intent="search",
+        query=category,
+        category={"value": mapped, "evidence": category},
+        unresolved=[],
+        objective="best_match",
+    )
+    if bound:
+        raw["price"] = {
+            "amount": bound[2],
+            "operator": "lt"
+            if bound[1].casefold() in ("under", "below", "less than")
+            else "lte",
+            "evidence": bound[0],
+        }
+    try:
+        intent = validate_interpretation(raw, text, vocabulary)
+    except InterpretationError:
+        return None
+    return (
+        intent
+        if intent.search and intent.search.route is RetrievalRoute.STRUCTURED
+        else None
+    )
+
+
 PROMPT_VERSION = "extract-v5-literal-schema-action-examples"
 EXTRACTION_INSTRUCTIONS = """Extract the request, not catalogue facts. Return the exact schema.
 Nullable fields MUST be JSON null when absent: size, category, colour, price, quantity, identifier, ordinal, add_evidence.

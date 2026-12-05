@@ -174,6 +174,7 @@ dialog::backdrop { background: #121c31a6; }
 .dialog-header { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--xs) var(--md); padding: var(--md) var(--lg); background: var(--surface); border-block-end: 1px solid var(--border); }
 .dialog-header h2 { flex: 1 1 12rem; min-width: 0; }
 .dialog-body { padding: var(--md) var(--lg) var(--lg); overflow-wrap: anywhere; }
+.dialog-body :focus-visible { scroll-margin-block: 6rem 1.5rem; }
 .dialog-body > p + p { margin-block-start: var(--sm); }
 .shortcuts, #detail-content dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--xs) var(--md); }
 .shortcuts dd, #detail-content dd { margin: 0; }

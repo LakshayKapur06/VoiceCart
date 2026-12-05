@@ -56,6 +56,7 @@ class AddCommand:
     variant_id: str | None = None
     expected_revision: str | None = None
     expected_unit_price_minor: int | None = None
+    expected_list_id: str | None = None
 
     def __post_init__(self):
         for value in (self.session_id, self.turn_id, self.operation_id):
@@ -77,11 +78,17 @@ class AddCommand:
             raise CartError("unsupported_selection")
         if self.expected_unit_price_minor is not None:
             require_integer(self.expected_unit_price_minor, "expected_unit_price_minor")
+        if self.expected_list_id is not None:
+            uuid_text(self.expected_list_id)
 
     @property
     def fingerprint(self) -> str:
+        data = asdict(self)
+        # Preserve existing fingerprints for operations created before list binding.
+        if self.expected_list_id is None:
+            del data["expected_list_id"]
         return hashlib.sha256(
-            json.dumps(asdict(self), sort_keys=True, ensure_ascii=False).encode()
+            json.dumps(data, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
 
 
@@ -127,6 +134,8 @@ class Receipt:
         fields = dict(row)
         for name in ("operation_id", "session_id", "turn_id"):
             fields[name] = str(fields[name])
+        if isinstance(fields["committed_at"], str):
+            fields["committed_at"] = datetime.fromisoformat(fields["committed_at"])
         return cls(**fields)
 
 
@@ -244,6 +253,13 @@ class CartService:
                 cancelled is not None and cancelled.is_set()
             ):
                 raise CartError("turn_cancelled_or_superseded")
+            if command.expected_list_id is not None:
+                try:
+                    self.sessions.presented_list(
+                        connection, session, command.expected_list_id
+                    )
+                except SessionError as exc:
+                    raise CartError("offer_changed_list") from exc
             connection.execute(
                 "SELECT singleton FROM catalogue_state WHERE singleton=true FOR SHARE"
             )

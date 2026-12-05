@@ -99,6 +99,7 @@ def components(settings, providers=None):
         source=stages.source,
         cart=stages.cart,
         sessions=stages.sessions,
+        demo_grammar=settings.demo_grammar,
     )
     app.providers = stages
     return database, encoder, app
