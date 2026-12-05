@@ -25,6 +25,7 @@ let readingTranscript = false;
 let lastSearch = null;
 let transcribing = false;
 let registeringAssistant = false;
+let confirmingList = false;
 let openingCart = false;
 let storeReady = false;
 let resultReadback = '';
@@ -119,13 +120,13 @@ function pendingView() {
         sessionId
     }));
     else sessionStorage.removeItem(pendingKey);
-    $('search-submit').disabled = !storeReady || busy || checkingRequest;
-    $('assistant-submit').disabled = !storeReady || Boolean(busy || pending || checkingRequest);
-    $('use-transcript').disabled = !storeReady || Boolean(busy || pending || checkingRequest);
-    document.querySelectorAll('[data-mutation]').forEach(button => button.disabled = Boolean(pending || busy || checkingRequest) || button.dataset.eligible === 'false');
+    $('search-submit').disabled = !storeReady || busy || checkingRequest || confirmingList;
+    $('assistant-submit').disabled = !storeReady || Boolean(busy || pending || checkingRequest || confirmingList);
+    $('use-transcript').disabled = $('assistant-submit').disabled;
+    document.querySelectorAll('[data-mutation]').forEach(button => button.disabled = Boolean(pending || busy || checkingRequest || confirmingList) || button.dataset.eligible === 'false');
 }
 async function mutate(resource, body) {
-    if (busy || checkingRequest) return;
+    if (busy || checkingRequest || confirmingList) return;
     if (pending && (pending.resource !== resource || JSON.stringify(pending.body) !== JSON.stringify(body))) {
         error('Verify the original operation before another cart change.');
         return;
@@ -327,7 +328,7 @@ function productAddButton(item) {
     add.type = 'button';
     add.dataset.mutation = 'true';
     add.dataset.eligible = String(Boolean(item.can_add));
-    add.disabled = !item.can_add || Boolean(pending || busy || checkingRequest);
+    add.disabled = !item.can_add || Boolean(pending || busy || checkingRequest || confirmingList);
     add.onclick = () => mutate('cart/add', {
         operation_id: crypto.randomUUID(),
         variant_id: item.variant_id,
@@ -381,6 +382,10 @@ function renderProducts() {
 }
 async function search(reset = true) {
     if (!storeReady) return;
+    if (confirmingList) {
+        error('Wait for the list confirmation before starting another search.');
+        return;
+    }
     if (pending || busy || checkingRequest) {
         error("Resolve the pending operation with its original ID before a new search.");
         return;
@@ -817,6 +822,8 @@ function openAssistant() {
     if (document.querySelector('dialog[open]')) return;
     if (pending && !busy) {
         assistantStatus('Verify the original request before sending another one. Choose Retry same operation or Stop and check request.', true);
+    } else if (confirmingList) {
+        assistantStatus('Confirming the result list. You can prepare your next request while you wait.');
     }
     $('assistant-tools').showModal();
     if (!$('assistant-recovery').hidden) $('assistant-retry').focus();
@@ -1208,6 +1215,11 @@ function showAssistant(result) {
     }
 }
 async function assistantSearch(text) {
+    // Starting a new turn before /ack completes can make that confirmation stale.
+    if (confirmingList) {
+        assistantStatus('Wait for the list confirmation before sending the next request.');
+        return;
+    }
     if (!storeReady || pending || busy || checkingRequest || registeringAssistant) {
         error('Resolve the original request first.');
         return;
@@ -1292,24 +1304,34 @@ $('ack-list').onclick = async () => {
     if (listing && !$('ack-list').disabled) {
         const button = $('ack-list');
         button.disabled = true;
+        confirmingList = true;
+        clearError();
+        $('list-review-status').textContent = 'Confirming the result list…';
+        pendingView();
         try {
             const result = await api("ack", {
                 list_id: listing.list_id,
                 turn_id: listing.turn_id
             });
             if (lastListing !== listing) return;
-            $('list-review-status').textContent = result.acknowledged ?
+            const message = result.acknowledged ?
                 'List confirmed. Choose a product below, or ask VoiceCart to add an item by number.' :
-                'This list expired. Search again.';
+                'This list is no longer current. Search again before adding by number.';
+            $('list-review-status').textContent = message;
             $('continue-voicecart').hidden = !result.acknowledged;
+            if ($('assistant-tools').open) assistantStatus(message, !result.acknowledged);
             if (!activeDialog()) {
                 $(result.acknowledged ? 'continue-voicecart' : 'product-1-name')?.focus();
             }
         } catch (e) {
             if (lastListing === listing) {
                 button.disabled = false;
+                $('list-review-status').textContent = 'Confirmation unavailable. Choose Confirm list again before adding by number.';
                 error(e.message);
             }
+        } finally {
+            confirmingList = false;
+            pendingView();
         }
     }
 };
