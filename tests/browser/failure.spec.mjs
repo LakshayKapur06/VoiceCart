@@ -156,6 +156,55 @@ test('keyboard-only voice search, list review, explicit add and verified cart pl
  await expect(cart).toBeHidden();
 });
 
+test('a delayed list confirmation and a quick numbered add keep the same list', async ({page}) => {
+ await page.goto('/');
+ const launch = page.getByRole('button',{name:'Use VoiceCart'});
+ const voice = page.getByRole('dialog',{name:'Ask VoiceCart'});
+ const input = voice.getByLabel('Type a request');
+ const send = voice.getByRole('button',{name:'Send request'});
+ await launch.click();
+ await input.fill('find backpack');
+ const searched = page.waitForResponse(response => response.url().endsWith('/query'));
+ await send.click();
+ const list = (await (await searched).json()).listing;
+ await expect(voice).toBeHidden();
+
+ let release, reached;
+ const hold = new Promise(resolve => {release = resolve;});
+ const arrived = new Promise(resolve => {reached = resolve;});
+ await page.route('**/ack',async route => {
+  reached();
+  await hold;
+  await route.continue();
+ },{times:1});
+ await page.getByRole('button',{name:'Confirm list'}).click();
+ await arrived;
+ try {
+  await expect(page.locator('#list-review-status')).toHaveText('Confirming the result list…');
+  await expect(page.locator('#results button[data-mutation]').first()).toBeDisabled();
+  await launch.click();
+  await input.fill('Add the second product to the cart.');
+  await expect(send).toBeDisabled();
+  await page.keyboard.press('Control+Enter');
+  await expect(voice).toContainText('Confirming the result list');
+  const ack = page.waitForResponse(response => response.url().endsWith('/ack'));
+  release();
+  expect((await (await ack).json()).acknowledged).toBe(true);
+  await expect(voice).toContainText('List confirmed');
+  await expect(send).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(voice).toBeHidden();
+  await page.getByRole('button',{name:'Continue with VoiceCart'}).click();
+  await expect(input).toHaveValue('Add the second product to the cart.');
+  const added = page.waitForResponse(response => response.url().endsWith('/query'));
+  await send.click();
+  expect((await (await added).json()).receipt?.variant_id).toBe(list.offers[1].variant_id);
+  await expect(page.locator('#cart-count')).toHaveText('1');
+ } finally {
+  release();
+ }
+});
+
 test('reviewed voice commands add the first and second products from the confirmed order', async ({page}) => {
  await scriptedCapture(page);
  let transcript = '';
