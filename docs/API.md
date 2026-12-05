@@ -22,7 +22,7 @@ POST sessions creates or resumes an unexpired customer capability. Other routes 
 | POST sessions | `{}` → session_id, merchant, currency; sets customer cookie on new session |
 | POST turns | `{}` → turn_id; register before an async final instruction. Existing unresolved prepared operation blocks a new turn. |
 | POST search | query (0–1000 chars), optional turn_id, brand/category/department/colour/size, currency, minimum_minor/under_minor (integer/string), inclusive (upper-bound boolean), in_stock (boolean), sort (relevance, price-asc, price-desc, name, featured), offset≥0, limit1–100 → items,total,revision,coverage,known-price role and scope. Filters apply before pagination. Text price instructions must match explicit controls. The local adapter reads department and featured order from catalogue metadata. |
-| POST query | text (1–4000 chars), required registered turn_id → actual application Response including code/text/listing/operation_id/receipt where available. Cancelled/superseded finals cannot restart execution. |
+| POST query | text (1–4000 chars), required registered `turn_id`, stable `request_id`, and acknowledged `list_id` when adding by number → application response including code/text/listing/operation_id/receipt where available. A stale or missing list reference cannot select from another list. Cancelled/superseded finals cannot restart execution. |
 | POST ack | list_id,turn_id → acknowledged; user explicitly confirms the complete current list before ordinal references |
 | POST cancel | `{}` → stopped status; already committed writes remain committed and need receipt verification |
 | POST repeat | `{}` → last response without another search/write |
@@ -62,7 +62,7 @@ Create/edit/variant/deactivation UI operates through full-snapshot export/valida
 
 ## Merchant-server /api/{merchant}/merchant/
 
-All routes POST and require the configured merchant's admin bearer credential (or admin capability), separate from customer cookies. sessions `{}` creates a local session; search accepts query/filters; lookup product_id; refresh variant_ids (1–100); cart session_id; add session_id plus exact AddIntent; quantity session_id plus target-state fields; operation session_id,operation_id returns committed receipt/prepared/rejected/cancelled/unknown state. Synchronize via admin/import. See MERCHANT_SDK.md for the actual JS/TS client and platform-authority requirements. No webhook or external-platform endpoint is implemented.
+All routes are POST. Use the configured integration bearer credential for these merchant-server routes and a separate admin credential for catalogue synchronization. `sessions` with `{}` creates a local merchant session. `search` accepts the catalogue filters, with explicit currency for price sorting. Send the first page's `revision` and `page_ranking` as `page_revision` and `page_ranking` when paging. A revision or ranking change returns `409` with `browse_changed`. `lookup` accepts `product_id`, `refresh` accepts 1–100 `variant_ids`, and `cart` accepts `session_id`. `add` accepts `session_id` and an exact `AddIntent`. `quantity` accepts `session_id` and the target state. `operation` accepts both `session_id` and `operation_id` and returns the authoritative outcome. Committed receipts from merchant-created reference sessions are retained for seven days without extending anonymous session access. See [merchant integration](MERCHANT_SDK.md) for the same-origin/BFF contract.
 
 ## Errors and uncertainty
 

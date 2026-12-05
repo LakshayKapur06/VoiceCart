@@ -34,7 +34,7 @@ Every route enforces exact configured Host; provided Origin must equal the fixed
 | POST merchant/sessions, search, lookup, refresh | Denied | Denied | Allowed | Server-side merchant identity; refresh1–100 known IDs, local facts only |
 | POST merchant/cart, add, quantity, operation | Denied | Denied | Allowed | Merchant BFF authenticates customer/session mapping; same core mutation/receipt guards |
 
-Different tenant/role signatures fail; the same bare session UUID is not sufficient for HTTP customer access. Administrator bearer is privileged and must stay out of browser bundles. Per-merchant databases/configuration and existing two-DB tests enforce isolation. Logout clears the cookie only; signing-key rotation revokes all copied capabilities, DB expiry is authoritative for customer sessions. Granular central revocation is not implemented and is an operator/product decision.
+Signatures bind customer access to the tenant and role. A bare session UUID cannot authorize a customer request. A merchant's separately authenticated integration service uses its own session mapping, and tenant databases isolate the reference carts. Admin logout revokes the corresponding SQL session as well as clearing its cookie. Admin-token rotation invalidates the sessions issued under that credential. Capability-signing key rotation revokes all signed capabilities. Admin and integration bearer keys belong only on trusted servers.
 
 ## Fresh checks and findings
 

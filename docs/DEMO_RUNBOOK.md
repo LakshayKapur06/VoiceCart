@@ -4,11 +4,13 @@
 
 Provision the pinned models with the [README setup commands](../README.md) and
 keep Docker Desktop running. From the checkout, use the Python environment
-that has the VoiceCart and voice dependencies. Install Pillow with WebP support
-for the one-time catalogue preparation.
+that has VoiceCart and the voice and demo extras. The demo extra pins Pillow
+with WebP support for catalogue preparation.
 
 ```powershell
+python -m pip install -e '.[voice,demo]'
 python -m scripts.prepare_storefront
+python -m scripts.demo --preflight
 python -m scripts.demo
 ```
 
@@ -18,6 +20,15 @@ Preparation saves the catalogue and optimized photos under
 `.local/expanded-storefront`. Keep that directory for the presentation. The
 launcher uses a fresh disposable database and reuses prepared MiniLM
 embedding batches when the source text and encoder generation match.
+Preflight uses synthetic audio with local Whisper and Piper, confirms a result
+list, verifies the second item and replays the original add once. It exits after
+the check without starting the storefront or spending cloud credits. The demo
+can recognize a complete, known category with one optional INR cap without a
+language-model call. Broader requests still use the configured interpreter.
+The physical microphone, speaker and screen-reader rehearsal is separate.
+Use `python -m scripts.demo --lexical` to start without Ollama embeddings. A
+failed embedding preparation also falls back to lexical browsing. Catalogue
+filters and exact add buttons remain available with that profile.
 
 The product metadata and photos are from
 [Amazon Berkeley Objects](https://amazon-berkeley-objects.s3.amazonaws.com/index.html)
@@ -42,9 +53,15 @@ profile is unset.
    **Read cart aloud** or press **Alt+R**. Point out the verified item, quantity,
    and simulated price.
 
-If a response is interrupted, recover the original request from the displayed
-controls before sending another add. If the provider rejects the search, show
-the recovery message or use typed input. The [testing guide](TESTING_GUIDE.md)
+If an INR budget draft says “rubies,” the review panel offers **Change rubies to
+rupees**. Check the amount and corrected text, then submit. The correction button
+only edits the draft. An unchanged ambiguous budget asks for clarification.
+
+If a response is interrupted, check the original request using the displayed
+controls before sending another add. The numbered request uses the list this tab
+confirmed. If VoiceCart cannot interpret a request, choose **Use catalogue search**,
+apply the filters manually, then use the product's own **Add to cart** button.
+Typing into VoiceCart uses the same assistant pipeline as spoken input. The [testing guide](TESTING_GUIDE.md)
 covers rehearsal, interrupted adds and separate latency measurements.
 
 ## Compact fallback

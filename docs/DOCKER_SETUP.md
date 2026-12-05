@@ -65,7 +65,21 @@ is occupied, inspect the owner process instead of stopping unrelated services.
 Ollama model digest mismatch is a provisioning failure, not permission to weaken
 verification. Ensure CPU/RAM/disk are sufficient for multi-GB model downloads.
 
-Public deployment remains separate: terminate TLS with a maintained server/proxy,
-set the exact public origin and trusted service hosts, protect secrets, agree on
-backup/RPO/RTO and rotate credentials deliberately. This loopback Compose check
-does not establish public hosting or GPU acceptance.
+Keep the academic demo loopback-only. Merchant mode requires an exact HTTPS
+`VOICECART_PUBLIC_ORIGIN` and explicit `VOICECART_TRUSTED_PROXY_IPS`. The proxy
+must overwrite `X-VoiceCart-Client-IP` from its authenticated upstream hop or
+actual socket peer. Keep the application port private. Use bounded header and
+buffered body reads with an absolute request-intake deadline and 2 MiB body cap
+at ingress. Give receipt and cancellation routes a separate quota. Confirm these
+controls on the chosen edge before routing any public traffic.
+
+Run migrations with the schema owner. Provision a separate runtime login that
+cannot create objects in `public`, join the schema owner role, administer roles
+or bypass row-level security. Grant the runtime `CONNECT`, schema `USAGE`, the
+needed table reads/writes, and usage of the event identity sequence. The scoped
+import process needs database `TEMP` to stage its new catalogue. Keep the
+backup login and privileges separate. Merchant startup rejects an owner or
+elevated runtime credential and requires `sslmode=verify-full` for remote SQL.
+Verify grants and backup/restore in disposable staging, and pin each tenant to
+unique integration and admin credentials. The normal Compose profile remains a
+development environment using its own local volume and secrets.

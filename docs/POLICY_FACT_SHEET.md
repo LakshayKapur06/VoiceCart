@@ -7,9 +7,9 @@ Facts checked against the November 17 working tree:
 |---|---|---|
 | Purpose | Shopping discovery and local verified cart; no checkout/payment | Name operator, users and actual merchant relationship |
 | Audio | Explicit bounded capture; sent to configured speech service; not normally saved | Explain microphone/cloud processing before recording |
-| Text | Pending assistant text is in tab storage; SQL stores request fingerprint and response/context | Review response content, access, retention and deletion |
+| Text | Pending assistant recovery stores only request and turn IDs in tab storage. SQL stores the request fingerprint and response/context. | Review response content, access, retention and deletion |
 | Sessions | Customer/admin signed capabilities; session default 1 hour, max 1 day | Decide account/auth model and cookie policy for actual deployment |
-| SQL deletion | Expired sessions cleaned periodically; dependent state cascades | Test backup/WAL retention and erasure process |
+| SQL deletion | Expired sessions and admin sessions are cleaned periodically. Merchant-created reference sessions retain a separate committed receipt for seven days. | Test backup/WAL retention and erasure process. Approve any different merchant retention requirement before public use. |
 | Events | Numeric kinds/outcomes/durations, no normal raw query/IP/key logging; 7-day default, configurable 1–30 | Name operator and authorized monitoring destination |
 | Cloud | Explicit hybrid profile; fixed Groq/Deepgram HTTPS APIs; file-based keys | Check provider terms, region, retention and permitted data |
 | Deepgram | Requests opt out of model improvement (`mip_opt_out=true`) | Verify opt-out pricing/terms and account setting; do not assume zero retention |

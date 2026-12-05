@@ -153,6 +153,14 @@ class ApplicationSystemTests(unittest.TestCase):
                 self.assertEqual(result.receipt.variant_id, second.offers[1].variant_id)
                 self.assertEqual(result.receipt.added_quantity, 1)
 
+    def test_demo_ambiguous_currency_clarifies_without_using_intent_inference(self):
+        self.app.demo_grammar = True
+        result = self.app.text(self.session, "Find backpacks under 2,500 rubies.")
+        self.assertEqual(result.code, "clarify")
+        self.assertIsNone(result.listing)
+        self.assertEqual(self.interpreter.calls, 0)
+        self.assertEqual(self.app.cart.items(self.session), {})
+
     def test_duplicate_final_is_claimed_once_in_persistent_session(self):
         turn = self.app.begin(self.session)
         final = Transcript(
