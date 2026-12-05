@@ -5,7 +5,11 @@ import os
 import shutil
 import subprocess
 import threading
+from importlib import resources
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from scripts.demo import expanded_navigation
 from scripts.verify import isolated_postgres
 from tests.database_support import fabricated_document, isolated_database
 from tests.test_application import ScriptedInterpreter
@@ -14,6 +18,29 @@ from voicecart.http_security import RateLimiter
 from voicecart.ingestion import parse_import
 from voicecart.server import Merchant, Server, WebApplication
 from voicecart.settings import Settings
+
+
+def run_browser(application, *arguments, sdk=False):
+    # Let the OS pick a port so the fixture suite can run alongside the demo.
+    with Server(("127.0.0.1", 0), application) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+            if not npm:
+                raise RuntimeError("Install Node/npm to run browser verification")
+            test_env = dict(
+                os.environ,
+                VOICECART_BROWSER_URL=f"http://127.0.0.1:{server.server_port}",
+            )
+            subprocess.run(
+                [npm, "run", "test:browser", "--", *arguments], check=True, env=test_env
+            )
+            if sdk:
+                subprocess.run([npm, "run", "test:sdk"], check=True, env=test_env)
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
 
 
 def main():
@@ -45,23 +72,48 @@ def main():
                 return super().allow(key, limit=limit * 10, **kwargs)
 
         application.limiter = BrowserFixtureLimiter()
-        # Let the OS pick a port so the fixture suite can run alongside the demo.
-        with Server(("127.0.0.1", 0), application) as server:
-            worker = threading.Thread(target=server.serve_forever, daemon=True)
-            worker.start()
-            try:
-                npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-                if not npm:
-                    raise RuntimeError("Install Node/npm to run browser verification")
-                test_env = dict(
-                    os.environ,
-                    VOICECART_BROWSER_URL=f"http://127.0.0.1:{server.server_port}",
-                )
-                subprocess.run([npm, "run", "test:browser"], check=True, env=test_env)
-                subprocess.run([npm, "run", "test:sdk"], check=True, env=test_env)
-            finally:
-                server.shutdown()
-                worker.join(timeout=5)
+        run_browser(application, "--grep-invert", "expanded fixture", sdk=True)
+
+        with TemporaryDirectory(prefix="vc-photo-fixture-") as directory:
+            profile = Path(directory)
+            (profile / "media").mkdir()
+            image = (
+                resources.files("voicecart")
+                .joinpath("web", "media", "best.webp")
+                .read_bytes()
+            )
+            name = "abo-" + hashlib.sha256(image).hexdigest()[:24] + ".webp"
+            (profile / "media" / name).write_bytes(image)
+            # The admin browser suite publishes a revision before we move to
+            # the expanded preset. Publish against that actual revision.
+            source = fabricated_document(
+                "fixture-expanded", database.inspect()["revision"]
+            )
+            source["metadata"] = {
+                product["product_id"]: {
+                    "source_url": "http://127.0.0.1/fixture",
+                    "source_record_id": product["product_id"],
+                    "department": "bags",
+                    "brand": "Fabricated fixture",
+                    "demo_offer": True,
+                    "images": [
+                        {"thumb": f"/demo-media/{name}", "large": f"/demo-media/{name}"}
+                    ],
+                }
+                for product in source["products"]
+            }
+            bundle = parse_import(source)
+            database.publish(bundle)
+            expanded = WebApplication(
+                {"expanded": application.merchants["local"]},
+                b"TEST-ONLY-EXPANDED-CAPABILITY-KEY-32-BYTES",
+                environment="test",
+                demo_store=expanded_navigation(profile, bundle),
+                providers={
+                    "expanded": StageProviders(interpreter=ScriptedInterpreter())
+                },
+            )
+            run_browser(expanded, "--grep", "expanded fixture")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import time
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from tests.database_support import fabricated_document, isolated_database
 from voicecart.composition import components
 from voicecart.embeddings import OllamaEncoder, validate_vector
 from voicecart.ingestion import CatalogueImport, load_import, parse_import
+from voicecart.local_http import LocalServiceError
+from voicecart.policy import turn_deadline
 from voicecart.server import DemoStorefront, Merchant, Server, WebApplication
 
 DEPARTMENT_COVERS = {
@@ -245,6 +249,16 @@ def main():
     )
     parser.add_argument("--catalogue-dir", type=Path, default=DEFAULT_ROOT)
     parser.add_argument(
+        "--lexical",
+        action="store_true",
+        help="Start without embeddings when local inference is unavailable",
+    )
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Check local speech, a reviewed list, and its cart receipt, then exit",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         help="Loopback port (8089 for compact, 8093 for expanded)",
@@ -267,9 +281,13 @@ def main():
     with isolated_postgres():
         database = isolated_database()
         database.migrate()
-        settings = local_settings(os.environ["VOICECART_TEST_DSN"])
+        settings = replace(
+            local_settings(os.environ["VOICECART_TEST_DSN"]), demo_grammar=True
+        )
+        if args.lexical:
+            settings = replace(settings, encoder=None)
         # Hybrid selection is opt-in; keys are file paths, never logged values.
-        if os.environ.get("VOICECART_PROFILE") == "demo-hybrid":
+        if not args.preflight and os.environ.get("VOICECART_PROFILE") == "demo-hybrid":
             settings = replace(
                 settings,
                 profile="demo-hybrid",
@@ -286,7 +304,20 @@ def main():
         if storefront is not None and encoder is not None:
             encoder = PublicationCache(encoder, args.catalogue_dir / "embeddings")
         print(f"Publishing {len(bundle.products)} demo products…", flush=True)
-        database.publish(bundle, encoder=encoder)
+        try:
+            with turn_deadline(30):
+                database.publish(bundle, encoder=encoder)
+        except (LocalServiceError, TimeoutError):
+            if encoder is None:
+                raise
+            # Model work finishes before publication writes anything. Retry
+            # only the catalogue preparation so browse and exact adds stay usable.
+            print(
+                "Embeddings unavailable. Starting with lexical catalogue search.",
+                flush=True,
+            )
+            settings = replace(settings, encoder=None)
+            database.publish(bundle)
         secret = os.urandom(48)
         admin = os.urandom(48).hex()
         web = WebApplication(
@@ -299,6 +330,9 @@ def main():
             environment="test",
             demo_store=storefront,
         )
+        if args.preflight:
+            preflight(web.apps["expanded" if storefront else "local"], bool(storefront))
+            return
         with Server(("127.0.0.1", port), web) as server:
             print(
                 f"{len(bundle.products)} products with simulated offers. Open http://127.0.0.1:{port}. Ctrl+C stops this disposable database.",
@@ -308,6 +342,84 @@ def main():
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+
+
+def preflight(app, expanded):
+    """Real local stages with synthetic sound and a disposable catalogue/cart."""
+    import numpy as np
+
+    voice = app.providers.synthesizer
+    recognizer = app.providers.recognizer
+    if voice is None or recognizer is None:
+        raise RuntimeError("Preflight requires provisioned Whisper and Piper assets")
+    phrase = (
+        "Find lamps under 2,500 rupees."
+        if expanded
+        else "Find backpacks under 2500 rupees."
+    )
+    start = time.perf_counter()
+    chunks = list(voice.synthesize(phrase))
+    rate = chunks[0].sample_rate_hz
+    sample = np.frombuffer(b"".join(chunk.pcm_data for chunk in chunks), dtype="<i2")
+    signal = np.interp(
+        np.arange(len(sample) * 16000 // rate) * rate / 16000,
+        np.arange(len(sample)),
+        sample,
+    )
+    draft = recognizer.transcribe(signal.astype("<i2").tobytes(), str(uuid.uuid4()))
+    speech = time.perf_counter() - start
+    # Confirm the synthetic signal without treating its draft as approval.
+    if not draft.can_authorize_action:
+        raise RuntimeError("Preflight could not produce a usable transcript")
+    session = app.sessions.create()
+    turn = app.begin(session)
+    start = time.perf_counter()
+    result = app.instruction(session, str(uuid.uuid4()), turn, draft.text)
+    search = time.perf_counter() - start
+    listing = result.listing
+    if (
+        listing is None
+        or len(listing.offers) < 2
+        or not app.sessions.mark_presented(session, listing.list_id, turn)
+    ):
+        raise RuntimeError(
+            f"Preflight did not confirm a list with at least two offers: {result.code}"
+        )
+    add_turn = app.begin(session)
+    request_id = str(uuid.uuid4())
+    start = time.perf_counter()
+    arguments = (session, request_id, add_turn, "Add the second product to the cart.")
+    added = app.instruction(*arguments, list_id=listing.list_id)
+    if (
+        added.receipt is None
+        or added.receipt.variant_id != listing.offers[1].variant_id
+    ):
+        raise RuntimeError(
+            f"Preflight did not verify the selected variant: {added.code}"
+        )
+    replay = app.instruction(*arguments, list_id=listing.list_id)
+    if replay.receipt != added.receipt or app.cart.items(session) != {
+        added.receipt.variant_id: 1
+    }:
+        raise RuntimeError("Preflight replay did not reproduce exactly one effect")
+    cart_audio = list(voice.synthesize(added.text))
+    if not cart_audio:
+        raise RuntimeError("Preflight produced no cart readback audio")
+    print(
+        json.dumps(
+            {
+                "synthetic_draft": draft.text,
+                "draft_with_input_generation_s": round(speech, 3),
+                "search_s": round(search, 3),
+                "add_replay_and_synthesis_s": round(time.perf_counter() - start, 3),
+                "offers": len(listing.offers),
+                "added_variant": added.receipt.variant_id,
+                "quantity": added.receipt.added_quantity,
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

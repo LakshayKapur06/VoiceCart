@@ -140,13 +140,28 @@ def image_key(path: str, width: int) -> str:
     return f"abo-{key(f'webp-1/{width}/{path}').hex()[:24]}.webp"
 
 
-def make_images(media: Path, path: str, thumb_only=False):
+def make_images(media: Path, path: str, thumb_only=False, *, refresh=False):
     from PIL import Image, ImageOps
 
     widths = (288,) if thumb_only else (384, 960)
-    targets = [media / image_key(path, width) for width in widths]
-    if all(target.is_file() for target in targets):
-        return tuple(f"/demo-media/{target.name}" for target in targets)
+    pointer = media / (image_key(path, widths[0]) + ".json")
+    if not refresh:
+        try:
+            names = json.loads(pointer.read_bytes())
+            if (
+                isinstance(names, list)
+                and len(names) == len(widths)
+                and all(
+                    isinstance(name, str)
+                    and re.fullmatch(r"abo-[a-f0-9]{24}\.webp", name)
+                    and (media / name).is_file()
+                    and not (media / name).is_symlink()
+                    for name in names
+                )
+            ):
+                return tuple(f"/demo-media/{name}" for name in names)
+        except (OSError, ValueError):
+            pass
     # A gallery alternate uses ABO's small file. The main photo starts from
     # the original so the product grid and detail view can use different sizes.
     resource = f"images/{'small' if thumb_only else 'original'}/{path}"
@@ -162,13 +177,18 @@ def make_images(media: Path, path: str, thumb_only=False):
         oriented = ImageOps.exif_transpose(original).convert("RGBA")
     canvas = Image.new("RGB", oriented.size, "white")
     canvas.paste(oriented, mask=oriented.getchannel("A"))
-    for width, target in zip(widths, targets, strict=True):
+    names = []
+    for width in widths:
         scaled = canvas.copy()
         scaled.thumbnail((width, width), Image.Resampling.LANCZOS)
         output = io.BytesIO()
         scaled.save(output, format="WEBP", quality=79, method=4)
-        write_file(target, output.getvalue())
-    return tuple(f"/demo-media/{target.name}" for target in targets)
+        encoded = output.getvalue()
+        name = "abo-" + hashlib.sha256(encoded).hexdigest()[:24] + ".webp"
+        write_file(media / name, encoded)
+        names.append(name)
+    write_file(pointer, json.dumps(names).encode())
+    return tuple(f"/demo-media/{name}" for name in names)
 
 
 def source_rows(files):
@@ -302,7 +322,9 @@ def offer(row, kind, title, department, photos):
     return product, variant, metadata
 
 
-def prepare(source: Path, output: Path, count: int, workers: int):
+def prepare(
+    source: Path, output: Path, count: int, workers: int, *, refresh_images=False
+):
     source.mkdir(parents=True, exist_ok=True)
     media = output / "media"
     media.mkdir(parents=True, exist_ok=True)
@@ -320,7 +342,9 @@ def prepare(source: Path, output: Path, count: int, workers: int):
     def materialize(selection):
         row, kind, title, department = selection
         try:
-            thumb, large = make_images(media, images[row["main_image_id"]])
+            thumb, large = make_images(
+                media, images[row["main_image_id"]], refresh=refresh_images
+            )
         except (OSError, ValueError) as exc:
             print(
                 f"Skipping unavailable main photo for {row['item_id']}: {exc}",
@@ -338,7 +362,9 @@ def prepare(source: Path, output: Path, count: int, workers: int):
         )
         if alternate:
             try:
-                (image,) = make_images(media, alternate, thumb_only=True)
+                (image,) = make_images(
+                    media, alternate, thumb_only=True, refresh=refresh_images
+                )
                 photos.append({"thumb": image, "large": image})
             except (OSError, ValueError):
                 pass  # A usable main photograph is already available.
@@ -421,10 +447,21 @@ def main():
     parser.add_argument("--output", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--count", type=int, default=2000)
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument(
+        "--refresh-images",
+        action="store_true",
+        help="Redownload photos before producing immutable image URLs",
+    )
     args = parser.parse_args()
     if not 20 <= args.count <= 2000 or not 1 <= args.workers <= 24:
         parser.error("Choose 20–2000 products and 1–24 workers.")
-    prepare(args.source, args.output, args.count, args.workers)
+    prepare(
+        args.source,
+        args.output,
+        args.count,
+        args.workers,
+        refresh_images=args.refresh_images,
+    )
 
 
 if __name__ == "__main__":

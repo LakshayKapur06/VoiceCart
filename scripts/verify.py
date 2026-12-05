@@ -225,7 +225,10 @@ def main() -> None:
                         "off",
                         "--cache-dir",
                         cache,
-                    ]
+                    ],
+                    # Use this project's interpreter even when a shell profile
+                    # has activated a different environment.
+                    env=dict(os.environ, PIPAPI_PYTHON_LOCATION=sys.executable),
                 )
         print(
             "Automated gates passed. Device/model/human acceptance is a separate gate."
