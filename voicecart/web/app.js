@@ -819,6 +819,7 @@ async function finishRecording(discard) {
         if (!result.text.trim()) throw new Error('No speech was recognized. Try again or type a request.');
         $('transcript').value = result.text;
         $('review').hidden = false;
+        updateCurrencySuggestion();
         $('assistant-form').hidden = true;
         $('transcript').focus();
         $('record-state').textContent = 'Transcript ready for review.';
@@ -858,6 +859,7 @@ function hideReview() {
     $('review').hidden = true;
     $('assistant-form').hidden = false;
     $('transcript').value = '';
+    updateCurrencySuggestion();
     $('review-status').textContent = '';
 }
 
@@ -930,6 +932,21 @@ $('repeat').onclick = async () => {
         error(e.message);
     }
 };
+const misheardINR = /(\b(?:under|below|less than|at most|up to|no more than)\s+[\d.,]+\s+)rubies\b/i;
+function updateCurrencySuggestion() {
+    const available = catalogueCurrency === 'INR' && misheardINR.test($('transcript').value);
+    $('correct-currency').hidden = !available;
+    $('currency-hint').textContent = available ? 'Check the currency. Did you mean rupees?' : '';
+}
+$('transcript').addEventListener('input', updateCurrencySuggestion);
+$('correct-currency').onclick = () => {
+    const input = $('transcript');
+    input.value = input.value.replace(misheardINR, '$1rupees');
+    updateCurrencySuggestion();
+    $('currency-hint').textContent = 'Changed rubies to rupees. Review and submit when ready.';
+    input.focus();
+};
+
 $('use-transcript').onclick = () => {
     const text = $('transcript').value.trim();
     if (!text) {

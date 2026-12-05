@@ -51,6 +51,10 @@ class InterpretationTests(unittest.TestCase):
             intent.search.constraints.price_limit.amount.minor_units, 250000
         )
         self.assertFalse(intent.explicit_add)
+        with self.assertRaisesRegex(
+            InterpretationError, "Confirm whether the amount is in rupees"
+        ):
+            structured_demo_search("Find backpacks under 2,500 rubies.", VOCAB)
         for phrase in (
             "Find backpacks above 2500 rupees",
             "Find backpacks under 2500 rupees and add it",

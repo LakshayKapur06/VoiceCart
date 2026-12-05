@@ -127,7 +127,9 @@
                 <label for="transcript">Correct the words before submitting</label>
                 <textarea id="transcript" rows="3" maxlength="1000" aria-describedby="review-help"></textarea>
                 <p id="review-help" class="meta">VoiceCart reads the draft aloud. You can listen again, edit it, or discard it. Only Submit transcript sends the request.</p>
+                <p id="currency-hint" class="meta" aria-live="polite"></p>
                 <div class="actions">
+                    <button id="correct-currency" class="secondary" type="button" hidden>Change rubies to rupees</button>
                     <button id="use-transcript" type="button" aria-keyshortcuts="Control+Enter">Submit transcript <kbd class="key-hint" aria-hidden="true">Ctrl+Enter</kbd></button>
                     <button id="read-transcript" class="secondary" type="button" aria-keyshortcuts="Alt+R">Read transcript aloud <kbd class="key-hint" aria-hidden="true">Alt+R</kbd></button>
                     <button id="discard-transcript" class="secondary quiet" type="button" aria-keyshortcuts="Alt+X">Discard <kbd class="key-hint" aria-hidden="true">Alt+X</kbd></button>

@@ -506,8 +506,13 @@ def structured_demo_search(text: str, vocabulary: dict) -> Intent | None:
     mapped = vocabulary.get("category", {}).get(category.casefold())
     if mapped is None:
         return None
-    if bound and not re.fullmatch(r"\s*(?:rupees?|INR)?", phrase[bound.end() :], re.I):
-        return None
+    if bound:
+        suffix = phrase[bound.end() :].strip().casefold()
+        if suffix == "rubies":
+            # Ask for confirmation before using an ambiguous currency.
+            raise InterpretationError("Confirm whether the amount is in rupees")
+        if suffix not in ("", "rupee", "rupees", "inr"):
+            return None
     raw = dict.fromkeys(SCHEMA["required"])
     raw.update(
         intent="search",
