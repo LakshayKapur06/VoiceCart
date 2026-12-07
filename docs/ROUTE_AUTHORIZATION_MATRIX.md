@@ -42,4 +42,7 @@ S18 tests cover every protected route's missing/wrong-role denial, HTTPS flag/Ht
 
 Confirmed/fixed: Compose health Host mismatch; malformed nested import503→400; expired customer capability session400→403 at auth boundary. Initial wrong test expectation and subsequent corrected run are both retained. No assertion or business validation was weakened. Validating a Secure flag over a local controlled request is a header test, not proof of TLS certificate/proxy operation.
 
-Deployment still needs actual Docker build/health/migration/import/cart/restart/volume/secret tests, fixed HTTPS origin/proxy/CSRF review, production patching, credentials/monitoring/backup drill and independent security assessment if required. Follow IMPLEMENTATION_PLAN.md and DOCKER_SETUP.md; never expose database or inference publicly.
+The private reference stack has [recorded local verification](IMPLEMENTATION_STATUS.md).
+For public hosting, check TLS, proxy policy, isolation, credential rotation,
+monitoring and backup recovery against the chosen deployment. See the
+[deployment guide](DOCKER_SETUP.md) and [public release gate](audit/IMPLEMENTATION_AUDIT.md#sprint-roadmap).

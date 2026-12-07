@@ -98,7 +98,7 @@ The code rejects duplicate JSON keys and ambiguous framing, checks same-origin b
 
 ## Sprint roadmap
 
-This sequence refines the existing S29 acceptance and S30 scale/launch plan. Stabilize the shopper path first, then make the integration contract safe. Move performance work forward only where measurements justify it. Each batch should land with its own regression evidence. [Previous sprint plan](../../IMPLEMENTATION_PLAN.md)
+This sequence refines the existing S29 acceptance and S30 scale/launch plan. Stabilize the shopper path first, then make the integration contract safe. Move performance work forward only where measurements justify it. Each batch should land with its own regression evidence. [Current next steps](../../IMPLEMENTATION_PLAN.md)
 
 | Sprint | Work and dependencies | Exit gate |
 | --- | --- | --- |

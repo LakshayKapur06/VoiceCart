@@ -1,6 +1,6 @@
 # Python module and symbol reference
 
-Generated from the current first-party AST on 17 November 2026. This symbol inventory does not enumerate every dynamic caller. Read the feature walkthroughs for contracts and tests.
+Source index for first-party Python. Use the linked modules for current signatures and the feature walkthroughs for contracts and tests.
 
 ## `__init__.py`
 
@@ -159,7 +159,7 @@ One PostgreSQL authority: versioned migrations and atomic full publications.
 - **`PublicationConflict`**: See the module contract and feature walkthrough.
 - **`Snapshot`**: See the module contract and feature walkthrough.
 - **`parse_local_dsn(dsn: str)`**: See the module contract and feature walkthrough.
-- **`Database`**: See the module contract and feature walkthrough. Methods: `connect`, `migrate`, `check_ready`, `inspect`, `snapshot_in`, `snapshot`, `vocabulary`, `publish`.
+- **`Database`**: See the module contract and feature walkthrough. Methods: `connect`, `migrate`, `check_ready`, `check_merchant_runtime`, `inspect`, `snapshot_in`, `snapshot`, `vocabulary`, `publish`.
 
 ## `dataset.py`
 
@@ -374,7 +374,7 @@ Expiring local session and presented-result identity, owned by the application.
 - **`uuid_text(value: str)`**: See the module contract and feature walkthrough.
 - **`Offer`**: See the module contract and feature walkthrough.
 - **`ResultList`**: See the module contract and feature walkthrough.
-- **`SessionStore`**: See the module contract and feature walkthrough. Methods: `create`, `require`, `begin_turn`, `claim_final`, `is_active`, `invalidate_results`, `publish_results`, `mark_presented`, `resolve`, `cancel`, `cleanup_expired`.
+- **`SessionStore`**: See the module contract and feature walkthrough. Methods: `create`, `require`, `begin_turn`, `claim_final`, `is_active`, `invalidate_results`, `publish_results`, `mark_presented`, `current_list`, `resolve`, `cancel`, `cancel_turn`, `cleanup_expired`.
 
 ## `settings.py`
 

@@ -11,7 +11,6 @@ merchant adapters can own product facts and cart effects without local mirroring
 One backend process is the accepted demo topology. Full minimum proofs and some
 retrieval paths still scan the catalogue; no universal capacity claim is made.
 
-The consolidated [audit](../VOICECART_FINAL_AUDIT_AND_PLAN.md) preserves the
-component review, original findings and performance rationale. Its execution
-banner and [current status](IMPLEMENTATION_STATUS.md) distinguish fixed defects
-from external acceptance and future scaling work.
+The [implementation audit](audit/IMPLEMENTATION_AUDIT.md) records findings,
+remediation and measured trade-offs. The [verification status](IMPLEMENTATION_STATUS.md)
+links the tested baseline and open acceptance work.

@@ -65,16 +65,16 @@ public widget. See [contracts and examples](docs/MERCHANT_SDK.md).
 
 - [Codebase learning path](docs/codebase/START_HERE.md): architecture and source flows.
 - [Current implementation status](docs/IMPLEMENTATION_STATUS.md): executed checks and open gates.
-- [Consolidated audit and performance plan](VOICECART_FINAL_AUDIT_AND_PLAN.md): defects, historical timing and rationale.
+- [Implementation audit](docs/audit/IMPLEMENTATION_AUDIT.md): findings, remediation and measured performance.
 - [Next steps and manual tests](IMPLEMENTATION_PLAN.md): sprint acceptance and owner tasks.
+- [Testing guide](docs/TESTING_GUIDE.md): local verification, accessibility rehearsal and provider comparison.
 - [API](docs/API.md), [security/privacy](docs/SECURITY_AND_PRIVACY.md), [policy facts](docs/POLICY_FACT_SHEET.md), [licensing](docs/LICENSING.md).
 
 The current natural-language validator is English/INR focused. Structured APIs
 support explicit currencies. No sub-1.5-second acoustic latency, production-scale
 capacity, WCAG certification or cloud speedup is claimed without measurement.
 Personal interview materials are generated in ignored `interview-preparation/`.
-Older redundant narratives were preserved in a verified ignored local archive;
-the original committed documentation remains in Git history.
+Earlier audit reports and committed lab artifacts are available in Git history.
 
 ## Verify
 

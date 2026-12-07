@@ -1,6 +1,8 @@
 # Current catalogue and external merchant integration specification
 
-3 November2026. Implemented local adapter/SDK only. No authorized platform sandbox credentials/current source were supplied. Shopify/WooCommerce/Magento, external stock/cart webhooks and operated managed hosting are **not implemented**. This specification is preparation, not an integration success claim. Actual local SDK→HTTP→PostgreSQL path, two-database isolation and source/receipt contracts are tested in the existing suite.
+The [verified reference integration](IMPLEMENTATION_STATUS.md) uses the local SDK,
+HTTP service and PostgreSQL. This document defines the authority mapping and
+acceptance checks for a future external merchant sandbox.
 
 ## Required source/authority agreement
 
@@ -41,4 +43,6 @@ Optional future webhooks require actual documented signature verification, times
 7. Test wrong tenant/customer/auth scope, expired/revoked credentials, rate limits and (if actually implemented) signed duplicate/out-of-order webhook events.
 8. Restore staging backup, refresh upstream facts and compare carts/receipts/revisions before switching. Record resource/load bounds separately from production capacity.
 
-Each case records expected/actual result, environment/SHA/API version, redacted request/receipt/source IDs, failure timing, status and reviewer. No external acceptance may be marked Pass based on the local adapter. See HUMAN_INVOLVEMENT_REQUIRED taskMERCHANT-SANDBOX and CATALOGUE-RIGHTS.
+Record each case in the [acceptance template](templates/ACCEPTANCE_RESULTS.csv)
+with its build, API version, expected and observed outcomes, and redacted evidence.
+Record sandbox and reference results against the environment that produced them.

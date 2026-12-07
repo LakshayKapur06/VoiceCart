@@ -25,8 +25,9 @@ saturated stage promptly, leaving workers available for cancellation/recovery.
 PostgreSQL owns reference catalogue revisions, freshness, sessions, active turns,
 prepared commands, operation receipts, quantity-adjustment receipts, durable
 assistant requests, last responses, minimal events and cloud reservations.
-Migrations are explicit (`voicecart init-db`), not implicit on startup. One
-database per merchant is enforced by the server. No products are seeded.
+Merchant-created reference sessions also have a seven-day receipt ledger.
+The reference server uses explicit migrations and one database per merchant.
+The separate demo launcher prepares an isolated database with simulated offers.
 
 The normal Docker stack exposes only `127.0.0.1:8080`; PostgreSQL is internal.
 The separately provisioned local Ollama container exposes loopback 11434. The
@@ -40,8 +41,6 @@ coordination. Active-turn database checks fence local late writes; remote cart
 providers must enforce equivalent fencing themselves. Replica-wide admission,
 tenant fairness and cancellation need separate multi-process acceptance.
 
-Scaling: direct product/offer/cart reads now hydrate requested rows only. Complete
-minimum proofs, structured catalogue search and some discovery/pagination still
-read/score the full reference universe. Preserve correctness while measuring the
-next catalogue size; approximate nearest-neighbour retrieval may generate
-candidates but cannot establish a complete cheapest-product proof.
+Direct product, offer and cart reads hydrate selected rows. Storefront browsing
+filters, sorts and pages in SQL. Exact dense ranking and complete minimum claims
+still depend on the eligible candidate population. See the [audit measurements](../audit/IMPLEMENTATION_AUDIT.md#follow-up-on-demo-and-release-checks).
