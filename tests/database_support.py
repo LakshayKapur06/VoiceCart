@@ -110,6 +110,29 @@ def fabricated_document(revision="fixture-1", previous="unpopulated"):
     }
 
 
+def add_eyewear_fixture(document):
+    """Opt in to labelled synthetic offers for clarification and boundary tests."""
+    for label, category, price in (
+        ("Summer sunglasses", "sunglasses", 199900),
+        ("Deluxe summer sunglasses", "sunglasses", 250000),
+        ("Summer swim goggles", "swimming goggles", 80000),
+    ):
+        identifier = label.lower().replace(" ", "-")
+        document["products"].append(
+            {"product_id": identifier, "name": label, "category": category}
+        )
+        document["variants"].append(
+            {
+                "variant_id": identifier,
+                "product_id": identifier,
+                "price": {"minor_units": price, "currency": "INR"},
+                "available": True,
+                "stock_quantity": 5,
+                "price_freshness": "current",
+            }
+        )
+
+
 @contextmanager
 def isolated_peer_database():
     """Only create a peer on the already validated runner-owned test server."""

@@ -200,3 +200,22 @@ The next loopback HTTP run used the 2,000-product expanded catalogue, pinned Whi
 These are HTTP response times. The measurements exclude the user's review time and physical playback. The assistant's unrestricted intent route still needs performance and quality validation before it can replace the verified structured demo path. [Performance methodology](../TESTING_GUIDE.md)
 
 The mixed-workload check used 2,000 fabricated offers in disposable PostgreSQL. Eight concurrent loopback sessions performed 12 browse requests, two direct cart flows, one typed assistant flow and one synthetic-voice assistant flow. All eight sessions completed in 7.305 seconds. The 12 browse requests had a 0.359-second median and a 0.568-second maximum. Each mutation flow replayed the original request and recovered a single effect. During a separate concurrent publication, readers saw complete responses from either `mixed-v1` or `mixed-v2`, with revision-consistent cards in every response. The server rejected an add using an older observed offer and the test cart remained empty. This is one bounded laptop run with one speech lane and a small sample. It leaves higher-concurrency capacity and public ingress testing open.
+
+### Descriptive search follow-up on 8 December 2026 IST
+
+The private demo now routes a bounded set of clear descriptive requests directly
+to retrieval. In a disposable database with the prepared 2,000-product catalogue,
+“Find lamps under 2,500 rupees for a small desk” took 260–340 ms with lexical
+retrieval and 301–403 ms with warm MiniLM across three in-process submissions
+per mode. These are reviewed-text-to-results measurements for one phrase,
+with the general interpreter disabled. Each offer was a lamp priced below the
+strict cap. The first full embedding preparation exceeded the local deadline.
+The hybrid measurements used the completed local embedding cache.
+
+A synthetic input used real Piper and Whisper and produced the expected draft.
+After review, the same search, list acknowledgement, second-item add, original-ID
+replay and Piper receipt synthesis succeeded with one cart effect. The real
+catalogue disclosed its lack of an eyewear category. A labelled test fixture
+with eyewear exercised the choice and confirmed that the strict cap survived a
+follow-up. These checks leave broad relevance evaluation, physical microphone
+and speaker timings, and NVDA acceptance open.
