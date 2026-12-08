@@ -5,13 +5,18 @@ import os
 import shutil
 import subprocess
 import threading
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts.demo import expanded_navigation
 from scripts.verify import isolated_postgres
-from tests.database_support import fabricated_document, isolated_database
+from tests.database_support import (
+    add_eyewear_fixture,
+    fabricated_document,
+    isolated_database,
+)
 from tests.test_application import ScriptedInterpreter
 from voicecart.contracts import StageProviders
 from voicecart.http_security import RateLimiter
@@ -89,6 +94,7 @@ def main():
             source = fabricated_document(
                 "fixture-expanded", database.inspect()["revision"]
             )
+            add_eyewear_fixture(source)
             source["metadata"] = {
                 product["product_id"]: {
                     "source_url": "http://127.0.0.1/fixture",
@@ -104,8 +110,13 @@ def main():
             }
             bundle = parse_import(source)
             database.publish(bundle)
+            merchant = application.merchants["local"]
             expanded = WebApplication(
-                {"expanded": application.merchants["local"]},
+                {
+                    "expanded": replace(
+                        merchant, settings=replace(merchant.settings, demo_grammar=True)
+                    )
+                },
                 b"TEST-ONLY-EXPANDED-CAPABILITY-KEY-32-BYTES",
                 environment="test",
                 demo_store=expanded_navigation(profile, bundle),

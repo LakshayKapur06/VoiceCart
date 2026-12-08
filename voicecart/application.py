@@ -27,6 +27,7 @@ from voicecart.local_http import LocalServiceError
 from voicecart.nlu import (
     Intent,
     InterpretationError,
+    SearchClarification,
     numbered_add,
     structured_demo_search,
 )
@@ -79,6 +80,7 @@ class Response:
     listing: ResultList | None = None
     operation_id: str | None = None
     receipt: Receipt | None = None
+    search_choices: tuple[tuple[str, str], ...] = ()
 
 
 class ShoppingApplication:
@@ -623,10 +625,15 @@ class ShoppingApplication:
                 )
             intent = numbered_add(transcript.text)
             vocabulary = None
+            clarification = None
             if intent is None and self.demo_grammar:
                 vocabulary = self.source.vocabulary()
-                intent = structured_demo_search(transcript.text, vocabulary)
-            if intent is None:
+                parsed = structured_demo_search(transcript.text, vocabulary)
+                if isinstance(parsed, SearchClarification):
+                    clarification = parsed
+                else:
+                    intent = parsed
+            if intent is None and clarification is None:
                 if self.interpreter is None:
                     return self.error(
                         session_id,
@@ -647,6 +654,19 @@ class ShoppingApplication:
                     "catalogue_updating",
                     "The catalogue changed while interpreting. Please repeat the request against the current source.",
                 )
+            if clarification is not None:
+                self.sessions.invalidate_results(session_id, turn_id)
+                return self.remember(
+                    Response(
+                        "clarify",
+                        clarification.message,
+                        session_id,
+                        turn_id,
+                        search_choices=clarification.choices,
+                    )
+                )
+            if intent is None:
+                raise InterpretationError("No validated search or action was returned")
             if intent.kind == "cancel":
                 return self.cancel(session_id)
             if intent.kind == "repeat":

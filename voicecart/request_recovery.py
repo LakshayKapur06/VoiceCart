@@ -35,6 +35,10 @@ def decode_response(payload):
         if isinstance(receipt["committed_at"], str):
             receipt["committed_at"] = datetime.fromisoformat(receipt["committed_at"])
         fields["receipt"] = Receipt(**receipt)
+    if "search_choices" in fields:
+        fields["search_choices"] = tuple(
+            tuple(choice) for choice in fields["search_choices"]
+        )
     return Response(**fields)
 
 

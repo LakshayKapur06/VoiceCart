@@ -11,6 +11,9 @@ from voicecart.domain import (
     ExactIdentifier,
     HardConstraints,
     IdentifierKind,
+    Money,
+    PriceLimit,
+    PriceOperator,
     RetrievalRoute,
     SearchRequest,
     SearchStatus,
@@ -257,6 +260,54 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(result.can_claim_catalogue_minimum)
         self.assertEqual(result.status, SearchStatus.INCOMPLETE)
+
+    def test_jogging_evidence_ranks_eligible_running_shoes_without_a_literal_price_claim(
+        self,
+    ):
+        raw = fabricated_document()
+        for sku, name, category, price in (
+            ("generic-shoe", "Boat Shoe", "shoe", 90000),
+            ("running-shoe", "Packable Running Shoes", "shoe", 180000),
+            ("over-budget", "Running Shoe", "shoe", 200000),
+            ("accessory", "Running Shoe Laces", "accessory", 30000),
+        ):
+            raw["products"].append(
+                {"product_id": sku, "name": name, "category": category}
+            )
+            raw["variants"].append(
+                {
+                    "variant_id": sku,
+                    "product_id": sku,
+                    "price": {"minor_units": price, "currency": "INR"},
+                    "available": True,
+                    "stock_quantity": 1,
+                    "price_freshness": "current",
+                }
+            )
+        self.publish(raw)
+        catalogue = PostgresCatalogue(self.database)
+        limit = PriceLimit(Money(200000, "INR"), PriceOperator.LT)
+        request = SearchRequest(
+            HardConstraints("INR", category="shoe", price_limit=limit),
+            RetrievalRoute.DISCOVERY,
+            semantic_query="shoe for jogging",
+        )
+        positive = catalogue.search(request)
+        self.assertEqual(
+            [item.variant.variant_id for item in positive.ranked_matches],
+            ["running-shoe", "generic-shoe"],
+        )
+        self.assertIsNone(positive.cheapest_qualifying_match)
+        self.assertFalse(positive.can_claim_catalogue_minimum)
+
+        negated = catalogue.search(
+            replace(request, semantic_query="shoe not for jogging")
+        )
+        unscoped = catalogue.search(
+            replace(request, constraints=replace(request.constraints, category=None))
+        )
+        self.assertEqual(negated.overall_match.variant.variant_id, "generic-shoe")
+        self.assertNotEqual(unscoped.overall_match.variant.variant_id, "running-shoe")
 
     def test_price_aware_winner_outside_text_top_k_gets_its_real_dense_feature(self):
         import math

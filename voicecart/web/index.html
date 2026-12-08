@@ -18,7 +18,7 @@
         <nav aria-label="Main">
             <button id="help-open" class="secondary quiet" type="button" aria-keyshortcuts="Alt+H">Help</button>
             <button id="assistant-open" class="assistant-launch" type="button" aria-haspopup="dialog" aria-controls="assistant-tools" aria-keyshortcuts="Alt+V">Use VoiceCart <kbd class="key-hint" aria-hidden="true">Alt+V</kbd></button>
-            <button id="cart-open" class="secondary cart-button" type="button" aria-keyshortcuts="Alt+C">Your cart <span id="cart-count">0</span></button>
+            <button id="cart-open" class="secondary cart-button" type="button" aria-keyshortcuts="Alt+C" disabled>Your cart <span id="cart-count">0</span></button>
         </nav>
         <div id="expanded-search" class="header-search" hidden></div>
     </header>
@@ -144,6 +144,7 @@
                 </div>
             </form>
             <p id="assistant-status" class="feedback" aria-live="polite" aria-atomic="true" hidden></p>
+            <div id="search-choices" class="actions" role="group" aria-label="Choose a product type" hidden></div>
             <button id="assistant-browse" class="secondary" type="button" hidden>Use catalogue search</button>
             <div id="assistant-recovery" class="actions" hidden>
                 <button id="assistant-retry" class="secondary" type="button">Retry same operation</button>
@@ -152,7 +153,7 @@
             <div class="voice-bar">
                 <label class="check"><input id="speak" type="checkbox">Speak responses</label>
                 <button id="repeat" class="secondary quiet" type="button">Repeat response</button>
-                <button id="assistant-cart" class="secondary quiet" type="button" aria-keyshortcuts="Alt+C">Open cart <kbd class="key-hint" aria-hidden="true">Alt+C</kbd></button>
+                <button id="assistant-cart" class="secondary quiet" type="button" aria-keyshortcuts="Alt+C" disabled>Open cart <kbd class="key-hint" aria-hidden="true">Alt+C</kbd></button>
                 <button class="secondary quiet" type="button" data-help aria-keyshortcuts="Alt+H">Keyboard help</button>
             </div>
             <p id="provider-notice" class="meta">Checking which providers this session uses.</p>

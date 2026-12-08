@@ -23,8 +23,11 @@ embedding batches when the source text and encoder generation match.
 Preflight uses synthetic audio with local Whisper and Piper, confirms a result
 list, verifies the second item and replays the original add once. It exits after
 the check without starting the storefront or spending cloud credits. The demo
-can recognize a complete, known category with one optional INR cap without a
-language-model call. Broader requests still use the configured interpreter.
+can recognize a known category, supported attributes, one optional INR cap
+and a short use case such as “Find lamps under ₹2,500 for a small desk”
+without a language-model call. The use case ranks eligible offers through
+lexical search and optional embeddings. Broader requests still use the
+configured interpreter.
 The physical microphone, speaker and screen-reader rehearsal is separate.
 Use `python -m scripts.demo --lexical` to start without Ollama embeddings. A
 failed embedding preparation also falls back to lexical browsing. Catalogue
@@ -63,6 +66,12 @@ confirmed. If VoiceCart cannot interpret a request, choose **Use catalogue searc
 apply the filters manually, then use the product's own **Add to cart** button.
 Typing into VoiceCart uses the same assistant pipeline as spoken input. The [testing guide](TESTING_GUIDE.md)
 covers rehearsal, interrupted adds and separate latency measurements.
+
+Try “goggles for summer” to see how the assistant handles ambiguous eyewear.
+The prepared expanded catalogue has no eyewear category, so the demo explains
+that gap. When the active catalogue supplies supported eyewear categories,
+VoiceCart names the choices. Select a button or submit its label by voice or
+text in the same tab to keep the original price limit and use case.
 
 ## Compact fallback
 

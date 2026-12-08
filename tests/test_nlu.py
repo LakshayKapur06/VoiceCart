@@ -10,6 +10,7 @@ from voicecart.local_http import LocalJSONClient, LocalServiceError, strict_json
 from voicecart.nlu import (
     InterpretationError,
     OllamaInterpreter,
+    SearchClarification,
     numbered_add,
     rupees_to_minor,
     structured_demo_search,
@@ -76,6 +77,89 @@ class InterpretationTests(unittest.TestCase):
         )
         self.assertEqual(result.search.route, RetrievalRoute.DISCOVERY)
         self.assertIn("waterproof", result.search.semantic_query)
+
+    def test_demo_descriptive_search_keeps_known_facts_and_ranks_the_purpose(self):
+        vocab = dict(
+            VOCAB,
+            category={
+                **VOCAB["category"],
+                "lamp": "lamp",
+                "lamps": "lamp",
+                "desk": "desk",
+            },
+        )
+        for phrase, category, colour, query in (
+            (
+                "Find lamps under ₹2,500 for a small desk.",
+                "lamp",
+                None,
+                "lamp a small desk",
+            ),
+            (
+                "Compact desk lamp for a study space under ₹2,500",
+                "lamp",
+                None,
+                "compact desk lamp a study space",
+            ),
+            (
+                "Show black backpacks for college under 2,500 rupees",
+                "backpack",
+                "black",
+                "backpack college",
+            ),
+        ):
+            with self.subTest(phrase=phrase):
+                intent = structured_demo_search(phrase, vocab)
+                self.assertFalse(intent.explicit_add)
+                self.assertEqual(intent.search.route, RetrievalRoute.DISCOVERY)
+                self.assertEqual(intent.search.semantic_query, query)
+                constraints = intent.search.constraints
+                self.assertEqual(constraints.category, category)
+                self.assertEqual(constraints.colour, colour)
+                self.assertEqual(constraints.price_limit.amount.minor_units, 250000)
+                self.assertEqual(constraints.price_limit.operator, PriceOperator.LT)
+
+        for phrase in (
+            "Find lamps for children under five",
+            "Find lamps under 2500 or under 3000 rupees",
+            "Find lamps for desks without a cord",
+            "Find lamps for desks and buy the second",
+            "Find lamps for desks under 2500 rupees and add one",
+            "Find lamps for desks with quantity two",
+            "Find lamps for desks size medium",
+            "Find lamps under 2,50 for desks",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(structured_demo_search(phrase, vocab))
+
+    def test_demo_eyewear_clarification_only_offers_catalogue_categories(self):
+        phrase = "Goggles for summer at most ₹2,500"
+        no_eyewear = structured_demo_search(phrase, VOCAB)
+        self.assertIsInstance(no_eyewear, SearchClarification)
+        self.assertIn("no matching eyewear category", no_eyewear.message)
+        self.assertEqual(no_eyewear.choices, ())
+
+        vocab = dict(
+            VOCAB, category={"sunglasses": "sunglasses", "spectacles": "spectacles"}
+        )
+        result = structured_demo_search(phrase, vocab)
+        self.assertEqual(
+            [label for label, _ in result.choices],
+            ["Sunglasses", "Prescription glasses"],
+        )
+        for (_, query), category in zip(
+            result.choices, ("sunglasses", "spectacles"), strict=True
+        ):
+            choice = structured_demo_search(query, vocab)
+            self.assertEqual(choice.search.constraints.category, category)
+            self.assertEqual(
+                choice.search.constraints.price_limit.amount.minor_units, 250000
+            )
+            self.assertEqual(
+                choice.search.constraints.price_limit.operator, PriceOperator.LTE
+            )
+            self.assertIn("summer", choice.search.semantic_query)
+            self.assertFalse(choice.explicit_add)
 
     def test_integer_money_and_strict_inclusive_bounds(self):
         for phrase, amount, operator in (

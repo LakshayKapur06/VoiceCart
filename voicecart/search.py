@@ -28,6 +28,11 @@ from voicecart.telemetry import timed
 STOP_WORDS = set(
     "cheap affordable inexpensive budget a an the me my please find show search for and or to in of with good best cheapest lowest price least expensive under below less than at most up no more not add put it them cart rupee rupees inr rs each per unit item total altogether combined".split()
 )
+JOGGING_TERMS = frozenset({"jog", "jogging"})
+EXCLUSION = re.compile(
+    r"\b(?:no|not|never|without|except|excluding|exclude|avoid|don['’]?t)\b",
+    re.IGNORECASE,
+)
 
 
 def query_terms(text: str) -> set[str]:
@@ -44,8 +49,15 @@ def item_price(item: CatalogueItem) -> int:
     return item.variant.price.minor_units
 
 
+def running_activity(words: set[str]) -> set[str]:
+    """Count “jog” and “running” as one activity when ranking shoes."""
+    if words.isdisjoint(JOGGING_TERMS):
+        return words
+    return (words - JOGGING_TERMS) | {"running"}
+
+
 class PostgresCatalogue:
-    POLICY_VERSION = "experimental-exhaustive-hybrid-v2-price-scale-100000"
+    POLICY_VERSION = "experimental-exhaustive-hybrid-v3-footwear-activity"
 
     def __init__(self, database: Database, encoder: OllamaEncoder | None = None):
         self.database, self.encoder = database, encoder
@@ -66,7 +78,8 @@ class PostgresCatalogue:
             return self.database.snapshot(category=category).catalogue.search(
                 request, ranking_policy=ranking_policy
             )
-        terms = query_terms(request.semantic_query or "")
+        query = request.semantic_query or ""
+        terms = query_terms(query)
         if not terms:
             return SearchResult(
                 request,
@@ -80,13 +93,19 @@ class PostgresCatalogue:
                     ),
                 ),
             )
+        # Use the alias only after the request has a known shoe category.
+        # Exclusions and unrelated products keep their ordinary token evidence.
+        expand_activity = (
+            request.constraints.category == "shoe"
+            and not terms.isdisjoint(JOGGING_TERMS)
+            and EXCLUSION.search(query) is None
+        )
+        rank_terms = running_activity(terms) if expand_activity else terms
         vector = None
         semantic_issue = "Semantic model is not configured; lexical evidence only."
         if self.encoder is not None:
             try:
-                vector = self.encoder.encode(
-                    [request.semantic_query or ""], query=True
-                )[0]
+                vector = self.encoder.encode([query], query=True)[0]
                 semantic_issue = ""
             except (LocalServiceError, ValueError, TimeoutError):
                 semantic_issue = "Semantic service unavailable; lexical evidence only."
@@ -141,17 +160,21 @@ class PostgresCatalogue:
         for item in structured.matches:
             identifier = item.variant.variant_id
             words = query_terms(documents.get(identifier, ""))
-            coverage = len(terms & words) / len(terms)
+            rank_words = running_activity(words) if expand_activity else words
+            coverage = len(rank_terms & rank_words) / len(rank_terms)
             # The low-price branch cannot introduce an unrelated zero-evidence item.
             if coverage == 0 and dense.get(identifier, 0.0) <= 0:
                 continue
-            if coverage == 1:
+            # Ranking aliases are relevance evidence, not a literal price proof.
+            if terms <= words:
                 literal_matches.append(item)
             title_words = query_terms(item.product.name)
-            title_fit = len(terms & title_words) / len(terms)
+            if expand_activity:
+                title_words = running_activity(title_words)
+            title_fit = len(rank_terms & title_words) / len(rank_terms)
             semantic = max(0.0, min(1.0, (dense.get(identifier, -1.0) + 1.0) / 2.0))
             price_utility = 1.0 / (1.0 + item_price(item) / 100000.0)
-            # Literal coverage is a preceding tier: price cannot rescue an
+            # Term coverage is a preceding tier: price cannot rescue an
             # accessory that lacks the requested terms. Weights are experimental.
             scores[identifier] = (
                 coverage,

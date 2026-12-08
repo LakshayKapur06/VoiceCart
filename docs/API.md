@@ -71,13 +71,17 @@ All routes are POST. Use the configured integration bearer credential for these 
 ## November 17 additions and clarified recovery
 
 - Authenticated `GET /api/{tenant}/capabilities` returns profile, environment,
-  configured intent/speech flags, cloud speech flags, cart authority,
+  assistant/speech availability, cloud speech flags, cart authority,
   `natural_language_currency` and wire contract version. It never returns secrets.
 - `POST /api/{tenant}/query` now accepts `{request_id,turn_id,text}`. Retain the
   exact body and UUID before sending. Legacy clients may omit request_id and use
   turn_id as identity; new clients should always supply it. Same ID with changed
   content rejects. A repeated request recovers its response/receipt without
   rerunning interpretation or issuing another add.
+- Demo clarification responses can include `search_choices` as pairs of a
+  display label and a complete read-only follow-up request. Choosing a label
+  in the same browser tab resubmits that request with its original budget and
+  use case. An empty array means no matching choice was offered.
 - `POST /api/{tenant}/query/status` accepts `{request_id,cancel:false}`; optional
   `cancel:true` fences the current session turn and reconciles the receipt. Status
   never initiates a cart write. `request_pending` is unresolved, not success.

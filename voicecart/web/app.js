@@ -27,6 +27,7 @@ let transcribing = false;
 let registeringAssistant = false;
 let confirmingList = false;
 let confirmedListId = null;
+let searchChoices = [];
 let openingCart = false;
 let storeReady = false;
 let resultReadback = '';
@@ -130,6 +131,7 @@ function pendingView() {
         // still resolve its operation from the original in-memory identity.
     }
     $('search-submit').disabled = !storeReady || busy || checkingRequest || confirmingList;
+    $('cart-open').disabled = $('assistant-cart').disabled = !storeReady;
     $('assistant-submit').disabled = !storeReady || Boolean(busy || pending || checkingRequest || confirmingList);
     $('use-transcript').disabled = $('assistant-submit').disabled;
     document.querySelectorAll('[data-mutation]').forEach(button => button.disabled = Boolean(pending || busy || checkingRequest || confirmingList) || button.dataset.eligible === 'false');
@@ -193,6 +195,7 @@ function requestMessage(result) {
 }
 
 function clearListing() {
+    showSearchChoices([]);
     lastListing = null;
     confirmedListId = null;
     resultReadback = '';
@@ -1224,8 +1227,22 @@ async function loadExpandedNavigation() {
     }
 })();
 
+function showSearchChoices(choices) {
+    searchChoices = choices;
+    const container = $('search-choices');
+    container.replaceChildren();
+    for (const [label, query] of choices) {
+        const button = el('button', label, 'secondary');
+        button.type = 'button';
+        button.onclick = () => void assistantSearch(query);
+        container.append(button);
+    }
+    container.hidden = !choices.length;
+}
+
 function showAssistant(result) {
     clearListing();
+    if (result.search_choices?.length) showSearchChoices(result.search_choices);
     if (result.listing) {
         lastItems = result.listing.offers.map(offer => ({
             ...offer,
@@ -1272,6 +1289,11 @@ async function assistantSearch(text) {
         error('Enter a request for VoiceCart.');
         return;
     }
+    // A short answer in this tab selects the offered search with its original
+    // budget and description. Fresh or more detailed requests are separate.
+    const reply = text.toLowerCase().replace(/^(?:i mean |the )/, '').replace(/[.!?]+$/, '');
+    const choice = searchChoices.find(([label]) => label.toLowerCase() === reply);
+    if (choice) text = choice[1];
     // Capture the list shown in this tab before clearing it for the next result.
     const listId = confirmedListId;
     // The typed or reviewed request defines its own constraints.

@@ -6,7 +6,11 @@ import subprocess
 import sys
 import unittest
 
-from tests.database_support import fabricated_document, isolated_database
+from tests.database_support import (
+    add_eyewear_fixture,
+    fabricated_document,
+    isolated_database,
+)
 from tests.test_nlu import extraction
 from voicecart.application import ShoppingApplication
 from voicecart.audio import Transcript, TranscriptKind
@@ -158,6 +162,69 @@ class ApplicationSystemTests(unittest.TestCase):
         result = self.app.text(self.session, "Find backpacks under 2,500 rubies.")
         self.assertEqual(result.code, "clarify")
         self.assertIsNone(result.listing)
+        self.assertEqual(self.interpreter.calls, 0)
+        self.assertEqual(self.app.cart.items(self.session), {})
+
+    def test_demo_descriptive_search_uses_validated_filters_for_text_and_reviewed_audio(
+        self,
+    ):
+        self.app.demo_grammar = True
+        phrase = "Show black backpacks for college under ₹900"
+        typed = self.app.text(self.session, phrase)
+        turn = self.app.begin(self.session)
+        spoken = self.app.final(
+            self.session, Transcript(TranscriptKind.FINAL, phrase, turn)
+        )
+        for result in (typed, spoken):
+            self.assertEqual(result.code, "results")
+            self.assertEqual(
+                [offer.variant_id for offer in result.listing.offers], ["v-cheap"]
+            )
+            self.assertNotIn("global cheapest", result.text)
+        ranked = self.app.text(
+            self.session, "Find backpacks for laptop space under ₹2,500"
+        )
+        self.assertEqual(ranked.code, "results")
+        self.assertEqual(ranked.listing.offers[0].variant_id, "v-best")
+        self.assertEqual(self.interpreter.calls, 0)
+        self.assertEqual(self.app.cart.items(self.session), {})
+
+    def test_demo_eyewear_choice_replays_and_preserves_original_budget(self):
+        import uuid
+
+        self.app.demo_grammar = True
+        missing = self.app.text(self.session, "Goggles for summer")
+        self.assertIn("no matching eyewear category", missing.text)
+        self.assertEqual(missing.search_choices, ())
+
+        document = fabricated_document(
+            "with-eyewear", self.database.inspect()["revision"]
+        )
+        add_eyewear_fixture(document)
+        self.database.publish(parse_import(document))
+        search = self.app.text(self.session, "Find backpacks")
+        self.assertTrue(
+            self.app.sessions.mark_presented(
+                self.session, search.listing.list_id, search.turn_id
+            )
+        )
+
+        turn, request = self.app.begin(self.session), str(uuid.uuid4())
+        ambiguous = "Goggles for summer under ₹2,500"
+        question = self.app.instruction(self.session, request, turn, ambiguous)
+        self.assertEqual(question.code, "clarify")
+        self.assertEqual(self.app.instruction_status(self.session, request), question)
+        self.assertIsNone(self.app.sessions.current_list(self.session))
+        self.assertEqual(
+            dict(question.search_choices).keys(), {"Sunglasses", "Swimming goggles"}
+        )
+        result = self.app.text(
+            self.session, dict(question.search_choices)["Sunglasses"]
+        )
+        self.assertEqual(result.code, "results")
+        self.assertEqual(
+            [offer.variant_id for offer in result.listing.offers], ["summer-sunglasses"]
+        )
         self.assertEqual(self.interpreter.calls, 0)
         self.assertEqual(self.app.cart.items(self.session), {})
 

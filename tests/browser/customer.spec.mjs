@@ -32,8 +32,19 @@ test('customer search, details, add, quantity, remove and reload recovery',async
  await expect(page.locator('#pending')).toBeHidden();
  await expect(page.getByRole('status')).toContainText('committed');
  await expect(quantity).toHaveValue('2');
- await page.getByRole('button',{name:'Close cart'}).click();await page.reload();
- await page.getByRole('button',{name:/Your cart/}).click();await expect(page.getByRole('spinbutton',{name:/Quantity for/})).toHaveValue('2');
+ await page.getByRole('button',{name:'Close cart'}).click();
+ // Hold initialization so cart availability is checked before the session is ready.
+ let releaseStartup;
+ const startup = new Promise(resolve=>{releaseStartup=resolve;});
+ await page.route('**/capabilities',async route=>{await startup;await route.continue();},{times:1});
+ const cartButton=page.getByRole('button',{name:/Your cart/});
+ try {
+  await page.reload();
+  await expect(cartButton).toBeDisabled();
+ } finally {
+  releaseStartup();
+ }
+ await cartButton.click();await expect(page.getByRole('spinbutton',{name:/Quantity for/})).toHaveValue('2');
  await page.getByRole('button',{name:'Remove',exact:true}).click();
  await expect(page.getByText('Your cart is empty.')).toBeVisible();
 });

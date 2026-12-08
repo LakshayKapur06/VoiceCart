@@ -31,6 +31,12 @@ class InterpretationError(ValueError):
     """Ask the user; never guess an action from an unsafe interpretation."""
 
 
+@dataclass(frozen=True)
+class SearchClarification:
+    message: str
+    choices: tuple[tuple[str, str], ...] = ()
+
+
 NUMBERS = {
     word: i
     for i, word in enumerate(
@@ -491,53 +497,151 @@ def validate_interpretation(
     )
 
 
-def structured_demo_search(text: str, vocabulary: dict) -> Intent | None:
-    """Handle complete, read-only category requests with one optional INR cap."""
-    match = re.fullmatch(
-        r"(?:please\s+)?(?:find|show(?: me)?|search for)\s+(.+?)\s*[.!?]?",
-        " ".join(text.split()),
-        re.I,
-    )
-    if match is None:
+_DEMO_SEARCH_START = re.compile(
+    r"^(?:please\s+)?(?:find|show(?: me)?|search for|look for)\s+"
+)
+_DEMO_COMPLEX = re.compile(
+    r"\b(?:add|put|cart|buy|purchase|order|checkout|remove|delete|reserve|"
+    r"change|increase|decrease|cancel|stop|repeat|"
+    r"not|never|except|excluding|without|only|and|or|"
+    r"must|require[ds]?|exactly|including|sku|variant|budget|above|over|"
+    r"quantity|units?|copies|pairs?|size|colou?r|"
+    r"between|around|approximately|under|below|least|most|rupees?|inr)\b|[₹$€£]"
+)
+_EYEWEAR_CHOICES = (
+    ("Sunglasses", ("sunglasses", "sunglass")),
+    ("Prescription glasses", ("prescription glasses", "spectacles", "eyeglasses")),
+    ("Swimming goggles", ("swimming goggles", "swim goggles")),
+)
+_LAMP_DESCRIPTIONS = frozenset(("desk", "table", "bedside", "floor"))
+
+
+def _demo_budget(phrase: str) -> tuple[str, PriceLimit | None, str] | None:
+    bounds = list(BOUND.finditer(phrase))
+    if not bounds:
+        return phrase, None, ""
+    if len(bounds) != 1:
         return None
-    phrase = match[1]
-    bound = BOUND.search(phrase)
-    category = phrase[: bound.start()].strip() if bound else phrase
-    mapped = vocabulary.get("category", {}).get(category.casefold())
-    if mapped is None:
+    bound = bounds[0]
+    before, after = phrase[: bound.start()].strip(), phrase[bound.end() :].strip()
+    unit = re.match(r"^(rupees?|inr|rubies)\b", after)
+    if unit:
+        after = after[unit.end() :].strip()
+    if after and not after.startswith("for "):
         return None
-    if bound:
-        suffix = phrase[bound.end() :].strip().casefold()
-        if suffix == "rubies":
-            # Ask for confirmation before using an ambiguous currency.
-            raise InterpretationError("Confirm whether the amount is in rupees")
-        if suffix not in ("", "rupee", "rupees", "inr"):
-            return None
-    raw = dict.fromkeys(SCHEMA["required"])
-    raw.update(
-        intent="search",
-        query=category,
-        category={"value": mapped, "evidence": category},
-        unresolved=[],
-        objective="best_match",
+    if unit and unit[0] == "rubies":
+        raise InterpretationError("Confirm whether the amount is in rupees")
+    # A number after a purpose may be an age or size. Require a currency there.
+    if " for " in before and not (unit or re.search(r"₹|\b(?:inr|rs)\b", bound[0])):
+        return None
+    operator = (
+        PriceOperator.LT
+        if bound[1] in ("under", "below", "less than")
+        else PriceOperator.LTE
     )
-    if bound:
-        raw["price"] = {
-            "amount": bound[2],
-            "operator": "lt"
-            if bound[1].casefold() in ("under", "below", "less than")
-            else "lte",
-            "evidence": bound[0],
-        }
     try:
-        intent = validate_interpretation(raw, text, vocabulary)
-    except InterpretationError:
+        limit = PriceLimit(Money(rupees_to_minor(bound[2]), "INR"), operator)
+    except ValueError:
         return None
-    return (
-        intent
-        if intent.search and intent.search.route is RetrievalRoute.STRUCTURED
-        else None
+    budget_text = f"{bound[1]} {bound[2]} rupees"
+    return " ".join(part for part in (before, after) if part), limit, budget_text
+
+
+def _demo_category(phrase: str, categories: dict[str, str]) -> tuple[str, str] | None:
+    # Prefer a complete, longest catalogue category before considering modifiers.
+    for alias in sorted(categories, key=len, reverse=True):
+        if phrase == alias or phrase.endswith(" " + alias):
+            return alias, categories[alias]
+    return None
+
+
+def structured_demo_search(
+    text: str, vocabulary: dict[str, dict[str, str]]
+) -> Intent | SearchClarification | None:
+    """Parse a bounded set of read-only queries before calling the intent model."""
+    phrase = _DEMO_SEARCH_START.sub("", " ".join(text.casefold().split())).rstrip(".!?")
+    # Keep compound instructions out of the shortcut even when their first
+    # clause looks like a search. The existing validator owns all cart intent.
+    if not phrase or len(phrase) > 240 or re.search(r"[,;.!?]", BOUND.sub("", phrase)):
+        return None
+    parsed = _demo_budget(phrase)
+    if parsed is None:
+        return None
+    remaining, limit, budget_text = parsed
+    if _DEMO_COMPLEX.search(remaining) or CHEAPEST.search(remaining):
+        return None
+    product, _, purpose = remaining.partition(" for ")
+    product = re.sub(r"^(?:a|an|the|some) ", "", product)
+    if not re.fullmatch(r"[a-z][a-z -]*", product):
+        return None
+    if purpose and not re.fullmatch(r"[a-z][a-z -]{0,79}", purpose):
+        return None
+    categories = vocabulary.get("category", {})
+    if product in ("goggles", "glasses", "eyewear"):
+        choices = []
+        for label, aliases in _EYEWEAR_CHOICES:
+            alias = next((name for name in aliases if name in categories), None)
+            if alias:
+                # Re-submit a full read-only request so the shopper's price
+                # and purpose carry over without guessing a new constraint.
+                query = " ".join(part for part in ("Find", alias, budget_text) if part)
+                choices.append((label, query + (f" for {purpose}" if purpose else "")))
+        if not choices:
+            return SearchClarification(
+                "Do you mean sunglasses, prescription glasses, or swimming goggles? "
+                "This catalogue has no matching eyewear category."
+            )
+        labels = ", ".join(label.lower() for label, _ in choices)
+        return SearchClarification(
+            f"Which type of eyewear do you mean? {labels}.", tuple(choices)
+        )
+    matched = _demo_category(product, categories)
+    if matched is None:
+        return None
+    alias, category = matched
+    prefix = product[: -len(alias)].strip()
+    attributes: dict[str, str] = {}
+    descriptive = []
+    while prefix:
+        for field in ("colour", "size"):
+            values = vocabulary.get(field, {})
+            found = next(
+                (
+                    name
+                    for name in sorted(values, key=len, reverse=True)
+                    if prefix == name or prefix.startswith(name + " ")
+                ),
+                None,
+            )
+            if found is not None:
+                if field in attributes:
+                    return None
+                attributes[field] = values[found]
+                prefix = prefix[len(found) :].strip()
+                break
+        else:
+            word, _, prefix = prefix.partition(" ")
+            if word != "compact" and not (
+                category == "lamp" and word in _LAMP_DESCRIPTIONS
+            ):
+                return None
+            descriptive.append(word)
+    constraints = HardConstraints(
+        "INR",
+        category=category,
+        colour=attributes.get("colour"),
+        size=attributes.get("size"),
+        price_limit=limit,
     )
+    discovery = bool(purpose or descriptive)
+    # Keep the canonical category in the query for the lexical-only profile.
+    query = " ".join((*descriptive, category, purpose)).strip()
+    request = SearchRequest(
+        constraints,
+        RetrievalRoute.DISCOVERY if discovery else RetrievalRoute.STRUCTURED,
+        semantic_query=query if discovery else None,
+    )
+    return Intent("search", search=request, constraints=constraints)
 
 
 PROMPT_VERSION = "extract-v5-literal-schema-action-examples"

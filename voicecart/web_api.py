@@ -186,7 +186,7 @@ def customer(handler, tenant, resource):
                 {
                     "profile": settings.profile,
                     "environment": web.environment,
-                    "intent": app.interpreter is not None,
+                    "intent": app.interpreter is not None or app.demo_grammar,
                     "cloud_intent": isinstance(app.interpreter, GroqInterpreter)
                     or (
                         isinstance(app.interpreter, FallbackInterpreter)
