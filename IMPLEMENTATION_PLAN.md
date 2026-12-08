@@ -4,7 +4,15 @@ The current scope is the private 2,000-product demo and the disposable reference
 
 ## Next engineering work
 
-1. Expand deterministic parsing for common read-only category, attribute and price requests. Use descriptive wording as search text while retaining explicit filters. Ask for clarification when a critical amount or unit is ambiguous. Keep list, offer and receipt checks on cart actions.
+1. Expand the set of judged discovery requests before widening the read-only
+   route. The [footwear follow-up](docs/evidence/SEARCH_BENCHMARK_20261208.md#footwear-ranking-follow-up)
+   resolved the jogging miss for the original example and five new phrasings.
+   Use the same before-and-after method for other product types. Track
+   first-result errors and top-three quality separately from deeper ranking.
+   Keep list, offer and receipt checks on cart actions.
+   The [Product Ranker shadow pilot](docs/evidence/RANKING_PILOT_20261208.md)
+   kept the storefront's current ranking. Independently judge the cases where
+   the rankers disagree before testing another replacement.
 2. Use the [intent benchmark](scripts/benchmark_nlu.py) and frozen cases to compare speed and correctness. Include new paraphrases, negation and ambiguous quantities. Report cold and warm runs, provider fallbacks and failed turns. Promote a change only when it preserves critical-field accuracy and action safety.
 3. Measure speech to usable transcript, reviewed submission to results, and readback to meaningful audible output separately. The 1.5-second audible-response target remains open. See the [measured baseline](docs/audit/IMPLEMENTATION_AUDIT.md#follow-up-on-demo-and-release-checks).
 

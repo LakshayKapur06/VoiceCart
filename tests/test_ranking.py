@@ -1,8 +1,10 @@
 import unittest
+from dataclasses import replace
 
+from scripts.export_ranking_shadow import shortlist
 from tests.fixtures import product, request, variant
 from voicecart.catalogue import InMemoryCatalogue
-from voicecart.domain import Coverage
+from voicecart.domain import Coverage, RetrievalRoute, SearchRequest
 from voicecart.ranking import RankingContractError
 
 
@@ -100,6 +102,34 @@ class RankingBoundaryTests(unittest.TestCase):
         policy = ChangingVersion(("better-fit", "cheap"))
         with self.assertRaisesRegex(RankingContractError, "version changed"):
             self.db.search(request(), ranking_policy=policy)
+
+    def test_shadow_uses_display_order_and_keeps_offer_facts_private(self):
+        result = self.db.search(
+            request(), ranking_policy=FixtureOrder(("better-fit", "cheap"))
+        )
+        displayed = ["better-fit", "cheap"]
+        metadata = {"p1": {"brand": "Fixture"}}
+        self.assertEqual(
+            shortlist(result, displayed, result.catalogue_revision, metadata, ""), {}
+        )
+        result = replace(
+            result,
+            request=SearchRequest(
+                request().constraints,
+                RetrievalRoute.DISCOVERY,
+                semantic_query="college",
+            ),
+        )
+        data = shortlist(
+            result, displayed, result.catalogue_revision, metadata, "Backpack"
+        )
+        self.assertEqual([record["id"] for record in data["candidates"]], displayed)
+        self.assertEqual(set(data["candidates"][0]), {"id", "title", "body", "brand"})
+        self.assertEqual(data["metadata_hits"], displayed)
+        with self.assertRaisesRegex(ValueError, "current eligible list"):
+            shortlist(result, displayed, "new-revision", metadata, "")
+        with self.assertRaisesRegex(ValueError, "current eligible list"):
+            shortlist(result, displayed[::-1], result.catalogue_revision, metadata, "")
 
 
 if __name__ == "__main__":
